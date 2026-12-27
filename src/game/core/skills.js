@@ -1,0 +1,130 @@
+export const BOARD_SKILL_IDS = Object.freeze([
+  'skill-freeze',
+  'skill-vortex',
+  'skill-magnet',
+  'skill-rush',
+  'skill-guard',
+  'skill-cannon',
+]);
+
+export const BOARD_SKILLS = Object.freeze({
+  'skill-freeze': Object.freeze({
+    id: 'skill-freeze',
+    name: '寒霜沙漏',
+    shortLabel: '寒霜',
+    icon: 'sprites/skill-freeze',
+    accent: '#4ea8de',
+    buffKey: 'freezeMs',
+    durationMs: 5000,
+    maxDurationMs: 8500,
+    hitExtendMs: 0,
+    maxHitExtendMs: 0,
+    baseScore: 25,
+    fallbackOrder: 3,
+    blocksThorns: true,
+    toastText: '寒霜沙漏！冻停计时清雷',
+    description: '冻住波次与目标计时，清空炸弹羊',
+  }),
+  'skill-vortex': Object.freeze({
+    id: 'skill-vortex',
+    name: '秘法戏帽',
+    shortLabel: '戏帽',
+    icon: 'sprites/skill-vortex',
+    accent: '#9b66f2',
+    buffKey: null,
+    durationMs: 0,
+    maxDurationMs: 0,
+    hitExtendMs: 0,
+    maxHitExtendMs: 0,
+    baseScore: 30,
+    fallbackOrder: -1,
+    blocksThorns: false,
+    toastText: '秘法戏帽！清雷收割',
+    description: '清雷收割全盘目标，溢出结转下波',
+  }),
+  'skill-magnet': Object.freeze({
+    id: 'skill-magnet',
+    name: '雷音磁铁',
+    shortLabel: '磁铁',
+    icon: 'sprites/skill-magnet',
+    accent: '#ff6fa5',
+    buffKey: 'magnetMs',
+    durationMs: 6500,
+    maxDurationMs: 11000,
+    hitExtendMs: 150,
+    maxHitExtendMs: 2500,
+    baseScore: 25,
+    fallbackOrder: 2,
+    blocksThorns: false,
+    toastText: '雷音磁铁！电弧连爆',
+    description: '命中与破盔电弧连爆，击破续时',
+  }),
+  'skill-rush': Object.freeze({
+    id: 'skill-rush',
+    name: '黄金号角',
+    shortLabel: '号角',
+    icon: 'sprites/skill-rush',
+    accent: '#f5b700',
+    buffKey: 'rushMs',
+    durationMs: 6500,
+    maxDurationMs: 11000,
+    hitExtendMs: 150,
+    maxHitExtendMs: 2500,
+    baseScore: 25,
+    fallbackOrder: 0,
+    blocksThorns: true,
+    toastText: '黄金号角！1.5× 狂欢',
+    description: '1.5× 得分、无新雷保连、击破续时',
+  }),
+  'skill-guard': Object.freeze({
+    id: 'skill-guard',
+    name: '翡翠护符',
+    shortLabel: '护符',
+    icon: 'sprites/skill-guard',
+    accent: '#27c993',
+    buffKey: null,
+    durationMs: 0,
+    maxDurationMs: 0,
+    hitExtendMs: 0,
+    maxHitExtendMs: 0,
+    baseScore: 25,
+    fallbackOrder: -1,
+    blocksThorns: false,
+    toastText: '翡翠护符！',
+    description: '回 1 心或加 1 盾，防 1 次炸弹',
+  }),
+  'skill-cannon': Object.freeze({
+    id: 'skill-cannon',
+    name: '舞台礼炮',
+    shortLabel: '礼炮',
+    icon: 'sprites/skill-cannon',
+    accent: '#ff6b35',
+    buffKey: 'cannonMs',
+    durationMs: 6000,
+    maxDurationMs: 10000,
+    hitExtendMs: 150,
+    maxHitExtendMs: 2500,
+    baseScore: 25,
+    fallbackOrder: 1,
+    blocksThorns: false,
+    toastText: '舞台礼炮！十字爆破引雷',
+    description: '十字爆破扫雷殉爆，击破续时',
+  }),
+});
+
+export const TIMED_SKILL_IDS = Object.freeze(
+  BOARD_SKILL_IDS.filter((id) => BOARD_SKILLS[id].buffKey !== null),
+);
+
+export const TIMED_BUFF_FALLBACK_ORDER = Object.freeze(
+  TIMED_SKILL_IDS.slice().sort(
+    (a, b) => BOARD_SKILLS[a].fallbackOrder - BOARD_SKILLS[b].fallbackOrder,
+  ),
+);
+
+export function getSkill(id) {
+  if (typeof id !== 'string') return null;
+  return Object.prototype.hasOwnProperty.call(BOARD_SKILLS, id)
+    ? BOARD_SKILLS[id]
+    : null;
+}

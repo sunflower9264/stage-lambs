@@ -1,0 +1,18 @@
+# Build & dependencies
+node_modules/
+dist/
+output/
+
+# Editors & local tooling
+.vscode/
+.idea/
+.claude/
+.serena/
+
+# Raw/intermediate art pipeline assets & local scripts
+art-src/
+scripts/__pycache__/
+scripts/douyin-cli
+
+# Project-local Douyin interact bridge CLI and state
+.douyin-interact-bridge/

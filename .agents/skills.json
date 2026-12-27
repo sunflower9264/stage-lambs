@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "path": "~/.gemini/config/staged-skills",
+      "include_only": [
+        "game-ui-and-workbench-prototyper"
+      ]
+    }
+  ]
+}
