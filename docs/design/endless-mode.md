@@ -1,3 +1,23 @@
+---
+type: specification
+title: 戏羊羊（STAGE LAMBS）玩法、DOM 与自动化单一契约
+updated: 2026-12-28
+sources:
+  - src/game/core/GameSession.js
+  - src/game/core/GameController.js
+  - src/game/core/skills.js
+  - src/game/core/waves.js
+  - src/game/core/patterns.js
+  - src/game/core/level.js
+  - src/ui/AppUI.js
+  - src/main.js
+  - public/sw.js
+related:
+  - ../index.md
+  - ../architecture.md
+  - ../assets-and-pipelines.md
+---
+
 # 戏羊羊（STAGE LAMBS）设计契约（`stage-lambs`）
 
 本文是当前玩法、DOM、资源预加载、自动化接口和验收的单一契约。实现代码与测试脚本都按本文的常量、DOM id、快照字段和音效名对齐。
@@ -6,7 +26,7 @@
 
 核心体验是 **4×6 竖屏动态打地鼠泡泡街机**：加载页结束后直接进入 `playing`，盘面 **24 个水泡孔位**（6 行 × 4 列，`132×132` 正方形网格）独立冒出、停留与下沉。无底部常驻技能坞或非交互技能图例栏、无怪物层；底部 **`#active-buffs`** 在首击前隐藏让位 `#play-hint`，首击后显示静默横幅、计时 Buff「主说明卡 + 并发副胶囊」与瞬发技能战果提示。玩家在 **18 秒上限、达标即刻过波** 的递增波次（含末尾 5 秒冲刺、每 3 波主题波与 4 种 4×6 空间阵型刷泡）中达成每波戳爆目标（`wavePopped` / `waveTarget`），靠 `pointerdown` 即时点击、连击分段倍率、极速反应、8 连击保底技能、旋涡真实收割与压轴补刷、舞台礼炮十字爆破与九宫殉爆、磁吸连锁与炸弹护盾冲刺高分与 6 档段位称号。
 
-- 加载页结束后直接进入 `playing`，无主菜单、设置、暂停或图鉴；生命爱心归零时进入 `gameover` 并展示 `#gameover-modal` 结算弹窗，点击 `#restart-button`（或调用 `window.restartGame()`）立即开启下一局。
+- 加载页结束后停留在 `idle` 并居中展示 `#start-overlay` 开幕灯牌（`art/ui/start-panel.webp`），点击 `#start-button`（或调用 `window.startGame()`）解锁音频并正式进入 `playing`；无设置、暂停或图鉴；生命爱心归零时进入 `gameover` 并展示 `#gameover-modal` 结算弹窗，点击 `#restart-button`（或调用 `window.restartGame()`）直接开启下一局（不回弹开幕框）。
 - **得分、段位与本地最佳**：记录 `score`、`rank`、`wave`、`maxCombo`、`poppedCount`、`quickPopCount`、`skillsTriggered` 与本地持久化的 `bestScore` / `bestWave`（`BEST_SCORE_KEY = 'stage-lambs-best'`，保留历史最佳纪录不丢档）。
 - 输入严格限定在 4×6 棋盘的全部 24 个孔位（索引 `0..23`）以及结算页 `#restart-button` 上，纯多指 `pointerdown` 即时点击，无滑消。
 - 玩法数值和判定只写在 `src/game/core/`；渲染层与 UI 只读快照、播放反馈，不改规则状态。
@@ -28,6 +48,8 @@
 | `QUICK_POP_WINDOW_MS` | `420` | 冒出后 `420ms` 内戳爆判定为极速戳（`1.5×` 得分） |
 | `MISTAKE_DEBOUNCE_MS` | `350` | 同孔位空洞误触防抖窗口（ms） |
 | `THORN_SAFE_COOLDOWN_MS` | `650` | 刚点击/清空孔位禁止直接刷出刺泡（炸弹）的保护窗口（ms） |
+| `THORN_ARMING_MS` | `200` | 炸弹羊探头未武装保护期（ms，期间门缝红闪预警且点击不扣心不耗盾） |
+| `WAVE_TRANSITION_SAFE_MS` | `500` | 过波后禁止刷出炸弹羊的过渡喘息窗口（ms） |
 | `BASE_POINTS` | `10` | 基础得分 |
 | `COMBO_BONUS_CAP` | `15` | 连击每高 1 点多加 1，最多加 15 |
 | `COMBO_DECAY_WINDOW_MS` | `1600` | 棋盘存在非炸弹可点击目标且非寒霜/号角期间，超过 `1600ms` 未有效点击仅重置 `combo`（保留 `comboSinceSkill`） |
@@ -80,7 +102,7 @@
   - **波次倒计时归零**（此时必定 `wavePopped < waveTarget`；护盾**仅防炸弹羊，不抵挡超时未达标**）：扣 1 心、`combo = 0`、`comboSinceSkill = 0`、`lastQuotaFailed = true`；心归零触发 `gameover`（`gameOverReason: 'quota'`），否则推进下一波（重置 `waveGuardSpawns = 0`）并触发 `'quota-miss'`。
 - **波次难度与主题波曲线（`waves.js`: `getWaveConfig(wave)`，适配 24 孔位）**：
   - 目标配额：`targetPops = Math.min(54, 12 + (wave - 1) * 3)`（W1=12、W2=15、W3=18…W15+=54）。
-  - 主题波：每 3 波轮换（`wave % 6 === 3` → `armor-rush` / `铁盔突袭` / 短标 `铁盔`，`armorChance +0.12` 上限 `0.38`；`wave % 6 === 0` → `gold-blitz` / `金星狂欢` / 短标 `金星`，`goldenChance +0.12` 上限 `0.30` 且刷泡间隔 `×0.90` 下限 `200ms`）。
+  - 主题波：每 3 波轮换（`wave % 6 === 3` → `armor-rush` / `铁盔突袭` / 短标 `铁盔`，`armorChance +0.12` 上限 `0.38`；`wave % 6 === 0` → `gold-blitz` / `金星狂欢` / 短标 `金星`，`goldenChance +0.12` 上限 `0.30`、`thornChance ×0.60` 且刷泡间隔 `×0.90` 下限 `200ms`）。
   - 渐进梯度（`step = wave - 1`）：
     - `spawnIntervalMs = Math.max(200, 620 - step * 36)`
     - `maxConcurrent = Math.min(16, 6 + Math.ceil(step * 0.9))`（W1=6，W12+=16；号角/磁铁/礼炮期间 `+2` 至最多 `18`）
@@ -175,25 +197,20 @@
 - 顶部 `#hud`（兼容 `320×568`、`390×844`、`1280×800`）：
   - 左侧 `#wave-card`：`#wave-value`（含主题短标 `第 3 波 · 铁盔` / `第 6 波 · 金星`）、`#timer-value`（`18s`，整秒缓存，`<= 5s` `.is-urgent` 与 `.is-sprint`，`freezeMs > 0` 时 `#wave-card` / `#timer-value` / `#wave-progress-fill` 亮 `.is-frozen` 冰蓝冻停态）、`.wave-footer`（内含 `#hearts-display`、`#shield-badge`、`#wave-quota`）、`#wave-progress-fill`（随整秒缓存同步宽度）。
   - 右侧 `#score-card`：`#score-value`（`tabular-nums`）与 `#best-value`（`最佳 N`）。
-- **已移除 `#skill-legend`**；替换为底部安全区 **`#active-buffs`「主说明卡 + 并发副胶囊」技能说明栏**（`pointer-events: none`，由 `AppUI.js` 导出的无 DOM 纯函数 `resolveSkillPanelState()` 驱动，复用 `skills.js` 中 `BOARD_SKILLS` / `TIMED_SKILL_IDS` / `TIMED_BUFF_FALLBACK_ORDER`）：
-  - **首击前**（`#play-hint` 可见且无活跃技能）：保持隐藏（无 `.is-visible`、`aria-hidden="true"`），静置期零 DOM 写入。
-  - **首击后空窗态**：展示低对比静默横幅（常规波 `8 连击保底刷奇物 · 击破续时叠加`；主题波显示 `铁盔突袭` / `金星狂欢` 提示）。
-  - **单计时技能**：`.skill-panel-primary` 展示图标、技能名、`description` 与右侧整秒倒计时。
-  - **多技能并发（2–4 个叠加）**：最新触发技能居 `.skill-panel-primary` 并亮 `.skill-panel-stack`（`×N 叠加`），其余生效中的计时 Buff 缩入上方 `.skill-panel-secondary.has-secondary` 紧凑副胶囊（`[data-buff-id="skill-freeze|skill-magnet|skill-rush|skill-cannon"]`，`图标 + 短名 + 整秒`）；主位到期后副胶囊自动升格为主卡。
-  - **瞬发技能驻留**：`skill-vortex` / `skill-guard` 触发后占主卡 `1400ms` 展示动态战果，期间所有活跃计时 Buff 保留在副胶囊继续倒计时，结束后自动还原。
-  - **整秒缓存与小屏适配**：以 `lastSkillPanelKey` 严格缓存，无变化帧零 DOM 写入；`320×568` 叠加总高 `<= 76px`，不遮挡棋盘底行。
-- `#combo-burst`：`combo >= 10` 亮 `.is-hot`、`>= 25` 亮 `.is-fever`、`>= 50` 亮 `.is-overdrive`。
+- **已移除 `#skill-legend`、`#play-hint` 与底部道具说明大卡（`.skill-panel-primary`）**；底部改为留有底边距的常驻 1930s 黄铜蓄能仪 **`#charge-meter`**（`art/ui/charge-bar-frame.webp`，由纯函数 `resolveChargeMeterState()` 驱动，含 `#charge-fill`、`#charge-value` 与 `#charge-burst-tag`），并在其正上方以紧凑复古珐琅胶囊排 **`#active-buffs`**（由 `resolveSkillPanelState()` 驱动，`pointer-events: none`）展示当前生效的 1~4 个计时道具整秒倒计时（无活跃计时道具时隐藏 `#active-buffs`）。
+- 屏幕居中开幕框 **`#start-overlay`**（`art/ui/start-panel.webp`）：加载页隐藏后在 `phase === 'idle'` 显示，后方渲染真实舞台背景与空 4×6 戏法箱，内含 `#start-title`、`#start-best` 与 `#start-button`（`btn-primary.webp`，「点击开始游戏」）。
+- `#combo-burst`：`combo >= 10` 亮 `.is-hot`、`>= 25` 亮 `.is-fever`、`>= 50` 亮 `.is-overdrive`；底部附纯 CSS 合成层 `1600ms` 衰减条（`.combo-timer-fill`，随命中切换 `.is-timer-alt` 重置，寒霜/号角/空盘切 `.is-timer-paused` 暂停，静置零 DOM 写入）。
 - `#level-toast`：作为顶部走廊唯一通知横幅（并保留与右侧 `#combo-burst` 的水平间距），播报达标即刻过波（含速通时间奖励与可选 `回血 +1 心` 后缀）、`quota-miss`、全部 6 种技能触发（`skill-freeze` / `skill-vortex` / `skill-magnet` / `skill-rush` / `skill-guard` / `skill-cannon`）、`shield-block` 与受伤提示（`empty-miss` 静默无弹窗）；`极速！` / `破盔！` / `殉爆！` 改为孔位正上方的局部 Canvas 浮字，不再与顶部横幅重叠。
 - `#play-hint`：位于底部安全区原位，文案 `点击爵士羊与金毛羊冲波，躲开炸弹羊，点奇物放绝招！`（首次准确命中或结束时隐藏）。
-- `#gameover-modal`：仅在 `phase === 'gameover'` 时显示（`.is-visible`、`aria-hidden="false"`），展示 `#gameover-reason`（`点中炸弹羊！` / `本波未达标！`）、`#gameover-rank`（带 `data-rank-id`）、`#gameover-score`、`#gameover-new-best`、`#gameover-best`、`#gameover-wave`、`#gameover-max-combo`、`#gameover-popped`（`击破 N · 技能 M`）与 `#restart-button`（`再来一局`）。
+- `#gameover-modal`：仅在 `phase === 'gameover'` 时显示（`.is-visible`、`aria-hidden="false"`），展示 `#gameover-reason`（`点中炸弹羊！` / `本波未达标！`）、`#gameover-rank`（带 `data-rank-id`）、`#gameover-score`、`#gameover-new-best`、`#gameover-best`、`#gameover-wave`、`#gameover-max-combo`、`#gameover-popped`（`击破 N · 技能 M`）、真实差距条 `.gameover-gap`（由 `resolveGameOverGap()` 驱动，超时显示本波进度，触雷显示距历史最佳或下一段位分差）与 `#restart-button`（`再来一局`）。
 - 关键 DOM id：`#loading-screen`、`#hud`、`#wave-card`、`#wave-value`、`#timer-value`、`#wave-quota`、`#wave-progress-fill`、`#hearts-display`、`#shield-badge`、`#score-card`、`#score-value`、`#best-value`、`#active-buffs`、`#level-toast`、`#combo-burst`、`#play-hint`、`#gameover-modal`、`#gameover-reason`、`#gameover-rank`、`#gameover-score`、`#gameover-new-best`、`#gameover-best`、`#gameover-wave`、`#gameover-max-combo`、`#gameover-popped`、`#restart-button`、`#live-region`。
 
 ## 7. 分层预加载与 `public/sw.js`
 
-- `GAME_RESOURCES`（首屏关键资源，共 **43** 项：27 张 WebP + 16 个非 BGM WAV，含 `art/sprites/skill-cannon.webp`、`audio/bomb-boom.wav` 与 `audio/item-cannon.wav`，合计 **`1,506,450` 字节** / `1,471.1` KiB）。
+- `GAME_RESOURCES`（首屏关键资源，共 **44** 项：28 张 WebP + 16 个非 BGM WAV，移除 `art/ui/buff-panel.webp`，新增 `art/ui/charge-bar-frame.webp` 与 `art/ui/start-panel.webp`）。
 - `DEFERRED_RESOURCES`（后台加载，共 **1** 项：`audio/stage-lambs-bgm.wav`，**`2,457,644` 字节** / `2,400.0` KiB，16 小节 150 BPM 24kHz 立体声 1930s 百老汇大乐队摇摆爵士 BGM）。
-- `public/art/` 共 **29** 文件（27 WebP + 2 PNG）；`public/audio/` 共 **17** 个 WAV（16 首屏音效含 `bomb-boom.wav` 与 `item-cannon.wav` + 1 BGM，由 `scripts/generate-audio.mjs` + `scripts/audio/` 经 `FluidR3_GM.sf2` + `fluidsynth` + 卡通拟音 DSP + `ffmpeg` 剧场母带确定性生成）。
-- `public/sw.js`：缓存名 **`stage-lambs-cache-v3`**；`CORE_ASSETS` 与运行产物 1:1 对齐，共 **66** 项（2 入口 + 18 JS/CSS 含 `./src/game/core/patterns.js`、`./src/game/render/spriteManifest.js` 与 `./src/game/render/cinemaFilter.js` + 27 WebP + 2 PNG + 17 WAV）。
+- `public/art/` 共 **30** 文件（28 WebP + 2 PNG）；`public/audio/` 共 **17** 个 WAV（16 首屏音效含 `bomb-boom.wav` 与 `item-cannon.wav` + 1 BGM，由 `scripts/generate-audio.mjs` + `scripts/audio/` 经 `FluidR3_GM.sf2` + `fluidsynth` + 卡通拟音 DSP + `ffmpeg` 剧场母带确定性生成）。
+- `public/sw.js`：缓存名 **`stage-lambs-cache-v4`**；`CORE_ASSETS` 与运行产物 1:1 对齐，共 **67** 项（2 入口 + 18 JS/CSS + 28 WebP + 2 PNG + 17 WAV）。
 
 ## 8. 自动化接口（exact 5 globals）
 

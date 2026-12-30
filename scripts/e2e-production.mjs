@@ -27,6 +27,7 @@ import {
   RUSH_SCORE_MULTIPLIER,
   SKILL_COMBO_GUARANTEE,
   SKILL_EXPIRE_PITY_REFUND,
+  THORN_ARMING_MS,
   VORTEX_BASE_MULTIPLIER,
   VORTEX_CROWD_MULTIPLIER,
   VORTEX_CROWD_THRESHOLD,
@@ -34,6 +35,7 @@ import {
   WAVE_CLEAR_BONUS,
   WAVE_DURATION_MS,
   WAVE_TIME_BONUS_PER_SEC,
+  WAVE_TRANSITION_SAFE_MS,
   getRankForScore,
   pointsForCombo,
 } from '../src/game/core/GameSession.js';
@@ -152,6 +154,8 @@ function assertCoreRegistryInvariants() {
   assert.equal(SKILL_COMBO_GUARANTEE, 8, '保底刷技能连击阈值应为 8');
   assert.equal(MIN_SKILL_LIFETIME_MS, 1400, '奇物在场停留时长下限应为 1400ms');
   assert.equal(SKILL_EXPIRE_PITY_REFUND, 4, '奇物自然过期保底返还应为 4');
+  assert.equal(THORN_ARMING_MS, 200, '炸弹羊探头未武装期 THORN_ARMING_MS 应为 200ms');
+  assert.equal(WAVE_TRANSITION_SAFE_MS, 500, '过波无雷安全过渡 WAVE_TRANSITION_SAFE_MS 应为 500ms');
   assert.equal(RUSH_SCORE_MULTIPLIER, 1.5, '黄金号角得分倍率应为 1.5');
   assert.equal(VORTEX_CROWD_THRESHOLD, 3, '秘法戏帽群体倍率人数阈值应为 3');
   assert.equal(VORTEX_CROWD_MULTIPLIER, 1.5, '秘法戏帽群体倍率应为 1.5');
@@ -372,7 +376,7 @@ function findSeedForThornGameOver({ maxSteps = 38 } = {}) {
     let { snapshot } = session.start();
     let steps = 0;
     while (snapshot.phase === 'playing' && steps < maxSteps) {
-      const thorn = snapshot.slots.find((slot) => slot.active && slot.kind === 'thorn');
+      const thorn = snapshot.slots.find((slot) => slot.active && slot.kind === 'thorn' && slot.elapsedMs >= THORN_ARMING_MS);
       if (thorn) {
         ({ snapshot } = session.select(thorn.index));
       } else {
@@ -415,8 +419,8 @@ async function runMainFlow(targetPage) {
   assert.equal(state.score, afterFirstDown.score, 'pointerup 不应重复触发计分或报错');
   const audioAfterTap = await targetPage.evaluate(() => window.__audioStarts.length);
   assert.ok(audioAfterTap > audioBeforeTap, '音频：首次点击好泡应触发音效');
-  const hintVisibleAfterTap = await targetPage.locator('#play-hint').evaluate((el) => el.classList.contains('is-visible'));
-  assert.equal(hintVisibleAfterTap, false, '提示：首次准确命中后应隐藏 #play-hint');
+  const legacyHintCount = await targetPage.locator('#play-hint').count();
+  assert.equal(legacyHintCount, 0, '底部提示 #play-hint 应已彻底移除');
   await assertHudSync(targetPage, '首次点击好泡后');
 
   // === Verify drag/drift does NOT swipe-pop another bubble ===
@@ -639,14 +643,16 @@ async function runSkillsAndWavesFlow(targetPage) {
     let snap = JSON.parse(window.render_game_to_text());
     let spawnedSkillSlot = null;
     let waitAfterPity = 0;
+    let burstTriggered = false;
     for (let step = 0; step < 50 && snap.phase === 'playing' && snap.activeBuffs.rushMs > 0; step += 1) {
+      if (snap.lastSkillBurst?.count > 0) burstTriggered = true;
       const skillSlot = snap.slots.find((s) => s.active && s.kind.startsWith('skill-'));
       if (skillSlot) {
         spawnedSkillSlot = skillSlot;
         break;
       }
       const good = snap.slots.find((s) => s.active && goodKinds.has(s.kind));
-      if (snap.comboSinceSkill < pityThreshold) {
+      if (snap.skillCharge < (snap.skillChargeTarget ?? pityThreshold)) {
         if (good) {
           window.selectBubble(good.index);
         } else {
@@ -666,29 +672,29 @@ async function runSkillsAndWavesFlow(targetPage) {
       return {
         spawnedSkillKind: null,
         rushMsBeforeStack: snap.activeBuffs.rushMs,
-        comboSinceSkillAtSpawn: snap.comboSinceSkill,
+        burstTriggered,
         afterStack: null,
       };
     }
     const rushMsBeforeStack = snap.activeBuffs.rushMs;
-    const comboSinceSkillAtSpawn = snap.comboSinceSkill;
     window.selectBubble(spawnedSkillSlot.index);
     const afterStack = JSON.parse(window.render_game_to_text());
     return {
       spawnedSkillKind: spawnedSkillSlot.kind,
       rushMsBeforeStack,
-      comboSinceSkillAtSpawn,
+      burstTriggered,
       afterStack,
     };
   }, SKILL_COMBO_GUARANTEE);
   assert.ok(
     rushPityCheck.spawnedSkillKind,
-    `黄金号角生效期间累计 ${SKILL_COMBO_GUARANTEE} 连击保底应刷出盘面奇物（comboSinceSkill=${rushPityCheck.comboSinceSkillAtSpawn}, rushMs=${rushPityCheck.rushMsBeforeStack}）`,
+    `黄金号角生效期间蓄满能量应刷出盘面奇物（burstTriggered=${rushPityCheck.burstTriggered}, rushMs=${rushPityCheck.rushMsBeforeStack}）`,
   );
-  assert.ok(rushPityCheck.rushMsBeforeStack > 0, '保底奇物刷出时黄金号角应仍处于生效状态');
-  assert.ok(
-    rushPityCheck.comboSinceSkillAtSpawn >= SKILL_COMBO_GUARANTEE,
-    `黄金号角期间奇物应由 ${SKILL_COMBO_GUARANTEE} 连击保底触发，实际 comboSinceSkill=${rushPityCheck.comboSinceSkillAtSpawn}`,
+  assert.ok(rushPityCheck.rushMsBeforeStack > 0, '蓄能奇物刷出时黄金号角应仍处于生效状态');
+  assert.equal(
+    rushPityCheck.burstTriggered,
+    true,
+    '黄金号角期间奇物应由蓄能满槽即时齐发触发',
   );
   const spawnedSkillMeta = BOARD_SKILLS[rushPityCheck.spawnedSkillKind];
   assert.ok(spawnedSkillMeta, `黄金号角期间刷出的奇物应已注册：${rushPityCheck.spawnedSkillKind}`);
@@ -815,19 +821,19 @@ async function runSkillsAndWavesFlow(targetPage) {
   await screenshot(targetPage, '04b-skill-guard-shield.png');
 
   // 5a) Shield blocks a thorn hit while preserving hearts and combo
-  let thornForShield = state.slots.find((s) => s.active && s.kind === 'thorn');
+  let thornForShield = state.slots.find((s) => s.active && s.kind === 'thorn' && s.elapsedMs >= THORN_ARMING_MS);
   for (let i = 0; i < 30 && !thornForShield && state.phase === 'playing'; i += 1) {
     // Keep combo alive if possible, or just advance to spawn a thorn while ensuring a good target exists
     await targetPage.evaluate(() => window.advanceTime(420));
     state = await readState(targetPage);
-    thornForShield = state.slots.find((s) => s.active && s.kind === 'thorn');
+    thornForShield = state.slots.find((s) => s.active && s.kind === 'thorn' && s.elapsedMs >= THORN_ARMING_MS);
   }
-  assert.ok(thornForShield, '持有护盾期间应能刷出炸弹羊用于验证护盾挡雷');
+  assert.ok(thornForShield, '持有护盾期间应能刷出已武装的炸弹羊用于验证护盾挡雷');
   const goodBeforeThorn = state.slots.find((s) => s.active && GOOD_KINDS.has(s.kind));
   if (state.combo === 0 && goodBeforeThorn) {
     await targetPage.evaluate((idx) => window.selectBubble(idx), goodBeforeThorn.index);
     state = await readState(targetPage);
-    thornForShield = state.slots.find((s) => s.active && s.kind === 'thorn');
+    thornForShield = state.slots.find((s) => s.active && s.kind === 'thorn' && s.elapsedMs >= THORN_ARMING_MS);
   }
   const comboBeforeThorn = state.combo;
   const heartsBeforeThorn = state.hearts;
@@ -977,7 +983,7 @@ async function runSkillsAndWavesFlow(targetPage) {
   let thornGuard = 0;
   while (state.phase === 'playing' && thornGuard < 80) {
     thornGuard += 1;
-    const thorn = state.slots.find((s) => s.active && s.kind === 'thorn');
+    const thorn = state.slots.find((s) => s.active && s.kind === 'thorn' && s.elapsedMs >= THORN_ARMING_MS);
     if (thorn) {
       await targetPage.evaluate((idx) => window.selectBubble(idx), thorn.index);
     } else {
@@ -1030,10 +1036,28 @@ async function stepToSkillOrKind(targetPage, steps, kind) {
 
 async function openGame(targetPage, seed) {
   await targetPage.goto(`${BASE_URL}?seed=${seed}`, { waitUntil: 'domcontentloaded' });
-  const handle = await targetPage.waitForFunction(
+  await targetPage.waitForFunction(
     () => {
       const loading = document.querySelector('#loading-screen');
-      if (!loading || loading.classList.contains('is-visible')) return null;
+      if (!loading || loading.classList.contains('is-visible')) return false;
+      const startOverlay = document.querySelector('#start-overlay');
+      if (!startOverlay || !startOverlay.classList.contains('is-visible')) return false;
+      if (typeof window.render_game_to_text !== 'function') return false;
+      return JSON.parse(window.render_game_to_text()).phase === 'idle';
+    },
+    null,
+    { timeout: 15000, polling: 25 },
+  );
+  if (!openGame.capturedStartOverlay) {
+    openGame.capturedStartOverlay = true;
+    await targetPage.waitForTimeout(240);
+    await screenshot(targetPage, '00-start-overlay.png');
+  }
+  await targetPage.locator('#start-button').click();
+  const handle = await targetPage.waitForFunction(
+    () => {
+      const startOverlay = document.querySelector('#start-overlay');
+      if (!startOverlay || startOverlay.classList.contains('is-visible')) return null;
       if (typeof window.render_game_to_text !== 'function') return null;
       const s = JSON.parse(window.render_game_to_text());
       return s.phase === 'playing' ? s : null;
@@ -1078,12 +1102,12 @@ async function assertContractGlobals(targetPage) {
 }
 
 async function assertCanvasAccessibility(targetPage) {
-  const label = await targetPage.locator('canvas').getAttribute('aria-label');
+  const label = await targetPage.locator('#game-container canvas').getAttribute('aria-label');
   assert.equal(label, EXPECTED_CANVAS_LABEL, 'Canvas aria-label 应匹配契约');
 }
 
 async function assertAntiLongPress(targetPage) {
-  const styles = await targetPage.locator('canvas').evaluate((el) => {
+  const styles = await targetPage.locator('#game-container canvas').evaluate((el) => {
     const cs = getComputedStyle(el);
     return { touchAction: cs.touchAction, userSelect: cs.userSelect || cs.webkitUserSelect };
   });
@@ -1116,68 +1140,39 @@ async function assertActiveBuffPillVisible(targetPage, skillId, label) {
       return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height };
     };
     const bar = document.querySelector('#active-buffs');
-    const primary = bar?.querySelector(`.skill-panel-primary[data-skill-id="${id}"]`);
-    const title = primary?.querySelector('.skill-panel-title')?.textContent?.trim() ?? '';
-    const desc = primary?.querySelector('.skill-panel-desc')?.textContent?.trim() ?? '';
-    const badge = primary?.querySelector('.skill-panel-badge')?.textContent?.trim() ?? '';
+    const pill = bar?.querySelector(`.active-buff-pill[data-buff-id="${id}"]`);
+    const text = pill?.textContent?.trim() ?? '';
     const shell = toBox(document.querySelector('#game-shell'));
     const canvas = toBox(document.querySelector('canvas'));
     const barRect = toBox(bar);
-    const primaryRect = toBox(primary);
-    if (!bar || !primary) return null;
-    const children = ['.skill-panel-icon', '.skill-panel-title', '.skill-panel-desc', '.skill-panel-badge']
-      .map((selector) => {
-        const el = primary.querySelector(selector);
-        const box = toBox(el);
-        return box && box.width > 0 && box.height > 0 ? { selector, ...box } : null;
-      })
-      .filter(Boolean);
+    const meterRect = toBox(document.querySelector('#charge-meter'));
+    if (!bar || !pill) return null;
     return {
       barVisible: bar.classList.contains('is-visible'),
       barAriaHidden: bar.getAttribute('aria-hidden'),
       barPointerEvents: getComputedStyle(bar).pointerEvents,
-      title,
-      desc,
-      badge,
+      pillVisible: pill.classList.contains('is-visible'),
+      pillAriaHidden: pill.getAttribute('aria-hidden'),
+      text,
       shell,
       canvas,
       barRect,
-      primaryRect,
-      children,
+      meterRect,
     };
   }, skillId);
-  assert.ok(info, `${label}：应存在 #active-buffs 及 .skill-panel-primary[data-skill-id="${skillId}"]`);
+  assert.ok(info, `${label}：应存在 #active-buffs 及 .active-buff-pill[data-buff-id="${skillId}"]`);
   assert.equal(info.barVisible, true, `${label}：#active-buffs 应带 .is-visible`);
   assert.equal(info.barAriaHidden, 'false', `${label}：#active-buffs aria-hidden 应为 false`);
   assert.equal(info.barPointerEvents, 'none', `${label}：#active-buffs 应保持 pointer-events: none`);
-  assert.ok(info.title.length > 0, `${label}：主说明卡标题不应为空`);
-  assert.ok(info.desc.length > 0, `${label}：主说明卡描述不应为空`);
-  assert.match(info.badge, /^\d+s$/, `${label}：主说明卡徽标应匹配整秒倒计时，实际 "${info.badge}"`);
+  assert.equal(info.pillVisible, true, `${label}：${skillId} 倒计时胶囊应带 .is-visible`);
+  assert.equal(info.pillAriaHidden, 'false', `${label}：${skillId} 倒计时胶囊 aria-hidden 应为 false`);
+  assert.match(info.text, /\d+s/, `${label}：${skillId} 倒计时胶囊应包含整秒倒计时，实际 "${info.text}"`);
   if (info.shell && info.canvas && info.barRect && info.barRect.height > 0) {
     const boardBottomPx = info.canvas.top + (BOARD_PLAY_BOTTOM / HEIGHT) * info.canvas.height;
     assert.ok(info.barRect.bottom <= info.shell.bottom + 2, `${label}：#active-buffs 应在壳内`);
     assert.ok(info.barRect.top >= boardBottomPx - 4, `${label}：#active-buffs 不应遮挡棋盘孔位`);
-  }
-  if (info.primaryRect && info.primaryRect.width > 0 && info.primaryRect.height > 0) {
-    const panel = info.primaryRect;
-    assert.ok(info.children.length > 0, `${label}：.skill-panel-primary 应包含可见子元素`);
-    for (const child of info.children) {
-      assert.ok(
-        child.left >= panel.left + panel.width * 0.175,
-        `${label}：${child.selector} 左侧超出 buff-panel 安全区 (leftRatio=${((child.left - panel.left) / panel.width).toFixed(3)}, need>=0.175)`,
-      );
-      assert.ok(
-        child.right <= panel.right - panel.width * 0.165,
-        `${label}：${child.selector} 右侧超出 buff-panel 安全区 (rightInsetRatio=${((panel.right - child.right) / panel.width).toFixed(3)}, need>=0.165)`,
-      );
-      assert.ok(
-        child.top >= panel.top + panel.height * 0.26,
-        `${label}：${child.selector} 顶部超出 buff-panel 安全区 (topRatio=${((child.top - panel.top) / panel.height).toFixed(3)}, need>=0.260)`,
-      );
-      assert.ok(
-        child.bottom <= panel.bottom - panel.height * 0.28,
-        `${label}：${child.selector} 底部超出 buff-panel 安全区 (bottomInsetRatio=${((panel.bottom - child.bottom) / panel.height).toFixed(3)}, need>=0.280)`,
-      );
+    if (info.meterRect && info.meterRect.height > 0) {
+      assert.ok(info.barRect.bottom <= info.meterRect.top + 2, `${label}：#active-buffs 应位于 #charge-meter 正上方且不重叠`);
     }
   }
 }
@@ -1186,48 +1181,44 @@ async function assertStackedSkillPanel(targetPage, primarySkillId, secondarySkil
   const info = await targetPage.evaluate(
     ({ primaryId, secondaryId }) => {
       const bar = document.querySelector('#active-buffs');
-      const primary = bar?.querySelector(`.skill-panel-primary[data-skill-id="${primaryId}"]`);
-      const secondaryRow = bar?.querySelector('.skill-panel-secondary');
-      const secondaryPill = secondaryRow?.querySelector(`[data-buff-id="${secondaryId}"]`);
-      const stackBadge = primary?.querySelector('.skill-panel-stack');
+      const primaryPill = bar?.querySelector(`.active-buff-pill[data-buff-id="${primaryId}"]`);
+      const secondaryPill = bar?.querySelector(`.active-buff-pill[data-buff-id="${secondaryId}"]`);
       const shell = document.querySelector('#game-shell')?.getBoundingClientRect();
       const canvas = document.querySelector('canvas')?.getBoundingClientRect();
       const barRect = bar?.getBoundingClientRect();
-      if (!bar || !primary || !secondaryRow || !secondaryPill || !stackBadge) return null;
+      const meterRect = document.querySelector('#charge-meter')?.getBoundingClientRect();
+      if (!bar || !primaryPill || !secondaryPill) return null;
       return {
         barVisible: bar.classList.contains('is-visible'),
         barAriaHidden: bar.getAttribute('aria-hidden'),
         barPointerEvents: getComputedStyle(bar).pointerEvents,
-        title: primary.querySelector('.skill-panel-title')?.textContent?.trim() ?? '',
-        desc: primary.querySelector('.skill-panel-desc')?.textContent?.trim() ?? '',
-        badge: primary.querySelector('.skill-panel-badge')?.textContent?.trim() ?? '',
-        hasSecondary: secondaryRow.classList.contains('has-secondary'),
-        secondaryPillVisible: secondaryPill.classList.contains('is-visible'),
-        secondaryPillText: secondaryPill.textContent?.trim() ?? '',
-        stackVisible: stackBadge.classList.contains('is-visible'),
-        stackText: stackBadge.textContent?.trim() ?? '',
+        primaryVisible: primaryPill.classList.contains('is-visible'),
+        primaryText: primaryPill.textContent?.trim() ?? '',
+        secondaryVisible: secondaryPill.classList.contains('is-visible'),
+        secondaryText: secondaryPill.textContent?.trim() ?? '',
         shell: shell ? { left: shell.left, right: shell.right, top: shell.top, bottom: shell.bottom } : null,
         canvas: canvas ? { top: canvas.top, height: canvas.height } : null,
         barRect: barRect ? { left: barRect.left, right: barRect.right, top: barRect.top, bottom: barRect.bottom, width: barRect.width, height: barRect.height } : null,
+        meterRect: meterRect ? { top: meterRect.top, bottom: meterRect.bottom, height: meterRect.height } : null,
       };
     },
     { primaryId: primarySkillId, secondaryId: secondarySkillId },
   );
-  assert.ok(info, `${label}：应存在主说明卡、副胶囊行、${secondarySkillId} 副胶囊及叠加角标`);
+  assert.ok(info, `${label}：应同时存在 ${primarySkillId} 与 ${secondarySkillId} 倒计时胶囊`);
   assert.equal(info.barVisible, true, `${label}：#active-buffs 应带 .is-visible`);
   assert.equal(info.barAriaHidden, 'false', `${label}：#active-buffs aria-hidden 应为 false`);
   assert.equal(info.barPointerEvents, 'none', `${label}：#active-buffs 应保持 pointer-events: none`);
-  assert.ok(info.title.length > 0 && info.desc.length > 0, `${label}：主说明卡应展示最新技能标题与说明`);
-  assert.match(info.badge, /^\d+s$/, `${label}：主说明卡徽标应匹配整秒倒计时，实际 "${info.badge}"`);
-  assert.equal(info.hasSecondary, true, `${label}：.skill-panel-secondary 应带 .has-secondary`);
-  assert.equal(info.secondaryPillVisible, true, `${label}：${secondarySkillId} 副胶囊应带 .is-visible`);
-  assert.match(info.secondaryPillText, /\d+s/, `${label}：${secondarySkillId} 副胶囊应包含整秒倒计时，实际 "${info.secondaryPillText}"`);
-  assert.equal(info.stackVisible, true, `${label}：.skill-panel-stack 应带 .is-visible`);
-  assert.match(info.stackText, /叠加/, `${label}：.skill-panel-stack 应显示“叠加”，实际 "${info.stackText}"`);
+  assert.equal(info.primaryVisible, true, `${label}：${primarySkillId} 胶囊应可见`);
+  assert.match(info.primaryText, /\d+s/, `${label}：${primarySkillId} 胶囊应包含整秒倒计时，实际 "${info.primaryText}"`);
+  assert.equal(info.secondaryVisible, true, `${label}：${secondarySkillId} 胶囊应可见`);
+  assert.match(info.secondaryText, /\d+s/, `${label}：${secondarySkillId} 胶囊应包含整秒倒计时，实际 "${info.secondaryText}"`);
   if (info.shell && info.canvas && info.barRect && info.barRect.height > 0) {
     const boardBottomPx = info.canvas.top + (BOARD_PLAY_BOTTOM / HEIGHT) * info.canvas.height;
     assert.ok(info.barRect.bottom <= info.shell.bottom + 2, `${label}：#active-buffs 应在壳内`);
     assert.ok(info.barRect.top >= boardBottomPx - 4, `${label}：#active-buffs 不应遮挡棋盘孔位`);
+    if (info.meterRect && info.meterRect.height > 0) {
+      assert.ok(info.barRect.bottom <= info.meterRect.top + 2, `${label}：并发胶囊排应位于 #charge-meter 正上方`);
+    }
   }
 }
 
@@ -1424,34 +1415,44 @@ async function assertTopNoticeClearance(targetPage, label) {
 }
 
 async function waitForCanvasFit(targetPage, width, height) {
-  await targetPage.waitForFunction(
-    ({ expectedWidth, expectedHeight, expectedAspect }) => {
-      if (window.innerWidth !== expectedWidth || window.innerHeight !== expectedHeight) return false;
-      const shell = document.querySelector('#game-shell')?.getBoundingClientRect();
-      const container = document.querySelector('#game-container')?.getBoundingClientRect();
-      const canvas = document.querySelector('canvas')?.getBoundingClientRect();
-      if (!shell || !container || !canvas || shell.width <= 0 || shell.height <= 0 || container.width <= 0 || container.height <= 0 || canvas.width <= 0 || canvas.height <= 0) {
-        return false;
-      }
-      const aspect = canvas.width / canvas.height;
-      const fitsLimitingAxis = (
-        Math.abs(canvas.width - container.width) <= 3
-        || Math.abs(canvas.height - container.height) <= 3
-      );
-      return (
-        shell.width <= expectedWidth + 2
-        && shell.height <= expectedHeight + 2
-        && canvas.left >= shell.left - 2
-        && canvas.right <= shell.right + 2
-        && canvas.top >= shell.top - 2
-        && canvas.bottom <= shell.bottom + 2
-        && fitsLimitingAxis
-        && Math.abs(aspect - expectedAspect) < 0.05
-      );
-    },
-    { expectedWidth: width, expectedHeight: height, expectedAspect: WIDTH / HEIGHT },
-    { timeout: 3000 },
-  );
+  try {
+    await targetPage.waitForFunction(
+      ({ expectedWidth, expectedHeight, expectedAspect }) => {
+        if (window.innerWidth !== expectedWidth || window.innerHeight !== expectedHeight) return false;
+        const shell = document.querySelector('#game-shell')?.getBoundingClientRect();
+        const container = document.querySelector('#game-container')?.getBoundingClientRect();
+        const canvas = document.querySelector('canvas')?.getBoundingClientRect();
+        if (!shell || !container || !canvas || shell.width <= 0 || shell.height <= 0 || container.width <= 0 || container.height <= 0 || canvas.width <= 0 || canvas.height <= 0) {
+          return false;
+        }
+        const aspect = canvas.width / canvas.height;
+        const fitsLimitingAxis = (
+          Math.abs(canvas.width - container.width) <= 3
+          || Math.abs(canvas.height - container.height) <= 3
+        );
+        return (
+          shell.width <= expectedWidth + 2
+          && shell.height <= expectedHeight + 2
+          && canvas.left >= shell.left - 2
+          && canvas.right <= shell.right + 2
+          && canvas.top >= shell.top - 2
+          && canvas.bottom <= shell.bottom + 2
+          && fitsLimitingAxis
+          && Math.abs(aspect - expectedAspect) < 0.05
+        );
+      },
+      { expectedWidth: width, expectedHeight: height, expectedAspect: WIDTH / HEIGHT },
+      { timeout: 8000 },
+    );
+  } catch (error) {
+    const diag = await targetPage.evaluate(() => ({
+      inner: [window.innerWidth, window.innerHeight],
+      shell: document.querySelector('#game-shell')?.getBoundingClientRect(),
+      container: document.querySelector('#game-container')?.getBoundingClientRect(),
+      canvas: document.querySelector('canvas')?.getBoundingClientRect(),
+    })).catch(() => null);
+    throw new Error(`waitForCanvasFit(${width}x${height}) timed out: ${JSON.stringify(diag)}`, { cause: error });
+  }
 }
 
 async function assertResponsiveLayout(targetPage, width, height, label) {
@@ -1460,6 +1461,8 @@ async function assertResponsiveLayout(targetPage, width, height, label) {
     const hud = document.querySelector('#hud')?.getBoundingClientRect();
     const buffs = document.querySelector('#active-buffs')?.getBoundingClientRect();
     const buffsVisible = document.querySelector('#active-buffs')?.classList.contains('is-visible') === true;
+    const meter = document.querySelector('#charge-meter')?.getBoundingClientRect();
+    const meterVisible = document.querySelector('#charge-meter')?.classList.contains('is-visible') === true;
     const canvas = document.querySelector('canvas')?.getBoundingClientRect();
     return {
       overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
@@ -1467,11 +1470,13 @@ async function assertResponsiveLayout(targetPage, width, height, label) {
       hud: hud ? { left: hud.left, right: hud.right, top: hud.top, bottom: hud.bottom, height: hud.height } : null,
       buffs: buffs ? { left: buffs.left, right: buffs.right, top: buffs.top, bottom: buffs.bottom, width: buffs.width, height: buffs.height } : null,
       buffsVisible,
+      meter: meter ? { left: meter.left, right: meter.right, top: meter.top, bottom: meter.bottom, width: meter.width, height: meter.height } : null,
+      meterVisible,
       canvas: canvas ? { left: canvas.left, right: canvas.right, top: canvas.top, bottom: canvas.bottom, width: canvas.width, height: canvas.height } : null,
     };
   });
   assert.ok(layout.overflowX <= 1, `${label} (${width}x${height})：不应出现横向滚动条，overflowX=${layout.overflowX}`);
-  assert.ok(layout.shell && layout.hud && layout.buffs && layout.canvas, `${label}：缺少 #game-shell / #hud / #active-buffs / canvas`);
+  assert.ok(layout.shell && layout.hud && layout.buffs && layout.meter && layout.canvas, `${label}：缺少 #game-shell / #hud / #active-buffs / #charge-meter / canvas`);
   assert.ok(layout.hud.bottom < layout.shell.bottom, `${label}：#hud 应位于视口内`);
   const boardTopPx = layout.canvas.top + (BOARD_FRAME_TOP / HEIGHT) * layout.canvas.height;
   const boardBottomPx = layout.canvas.top + (BOARD_PLAY_BOTTOM / HEIGHT) * layout.canvas.height;
@@ -1480,6 +1485,11 @@ async function assertResponsiveLayout(targetPage, width, height, label) {
     boardBottomPx <= layout.shell.bottom + 2,
     `${label}：棋盘底边应在壳内 (boardBottom=${boardBottomPx.toFixed(1)}, shellBottom=${layout.shell.bottom.toFixed(1)}, canvas=${JSON.stringify(layout.canvas)})`,
   );
+  if (layout.meterVisible && layout.meter.height > 0) {
+    assert.ok(layout.meter.left >= layout.shell.left - 2 && layout.meter.right <= layout.shell.right + 2, `${label}：#charge-meter 应在壳水平范围内`);
+    assert.ok(layout.shell.bottom - layout.meter.bottom >= 6, `${label}：#charge-meter 应保留底边距不贴底 (gap=${(layout.shell.bottom - layout.meter.bottom).toFixed(1)})`);
+    assert.ok(layout.meter.top >= boardBottomPx - 4, `${label}：#charge-meter 不应遮挡棋盘孔位 (meterTop=${layout.meter.top.toFixed(1)}, boardPlayBottom=${boardBottomPx.toFixed(1)})`);
+  }
   if (layout.buffsVisible && layout.buffs.height > 0) {
     assert.ok(layout.buffs.left >= layout.shell.left - 2 && layout.buffs.right <= layout.shell.right + 2, `${label}：#active-buffs 应在壳水平范围内`);
     assert.ok(layout.buffs.bottom <= layout.shell.bottom + 2, `${label}：#active-buffs 应在壳内`);
@@ -1495,7 +1505,7 @@ function slotLogicalPoint(slot) {
 }
 
 async function getCanvasBox(targetPage, label) {
-  const box = await targetPage.locator('canvas').boundingBox();
+  const box = await targetPage.locator('#game-container canvas').boundingBox();
   assert.ok(box && box.width > 0 && box.height > 0, `${label}：Canvas 应有有效边界框`);
   return box;
 }

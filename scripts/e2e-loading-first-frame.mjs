@@ -78,6 +78,10 @@ try {
   releaseScript();
   await navigation;
   await loadingScreen.waitFor({ state: 'hidden', timeout: 15000 });
+  await page.locator('#start-overlay.is-visible #start-button').waitFor({ state: 'visible', timeout: 10000 });
+  const idleState = JSON.parse(await page.evaluate(() => window.render_game_to_text()));
+  assert.equal(idleState.phase, 'idle', `加载页隐藏后应停在 idle 等待点击开始游戏，实际为 ${idleState.phase}`);
+  await page.locator('#start-button').click();
   await page.waitForFunction(
     () => typeof window.render_game_to_text === 'function'
       && JSON.parse(window.render_game_to_text()).phase === 'playing',
@@ -85,9 +89,9 @@ try {
     { timeout: 15000 },
   );
   const state = JSON.parse(await page.evaluate(() => window.render_game_to_text()));
-  assert.equal(state.phase, 'playing', `释放主脚本并隐藏加载页后应进入 playing，实际为 ${state.phase}`);
+  assert.equal(state.phase, 'playing', `点击 #start-button 后应进入 playing，实际为 ${state.phase}`);
   assert.deepEqual(errors, [], `首屏加载流程不应出现页面、控制台或请求错误:\n${errors.join('\n')}`);
-  console.log('Loading first-frame check passed: main.js intercepted, full-shell bootstrap loader verified, transitioned to playing with 0 errors.');
+  console.log('Loading first-frame check passed: main.js intercepted, full-shell bootstrap loader verified, start-overlay shown in idle, clicked #start-button to enter playing with 0 errors.');
 } finally {
   releaseScript();
   await browser.close();

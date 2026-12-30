@@ -1,4 +1,4 @@
-import { AudioEngine, DEFAULT_MUSIC_VOLUME } from './game/audio/AudioEngine.js';
+import { AudioEngine } from './game/audio/AudioEngine.js';
 import { GameController } from './game/core/GameController.js';
 import { createSeededRandom } from './game/core/level.js';
 import { applyCinemaPresetToShell, resolveCinemaPreset } from './game/render/cinemaFilter.js';
@@ -17,7 +17,8 @@ const GAME_RESOURCES = [
   'art/ui/slot-hole.webp',
   'art/ui/hud-wave-panel.webp',
   'art/ui/hud-score-panel.webp',
-  'art/ui/buff-panel.webp',
+  'art/ui/charge-bar-frame.webp',
+  'art/ui/start-panel.webp',
   'art/ui/toast-banner.webp',
   'art/ui/modal-panel.webp',
   'art/ui/btn-primary.webp',
@@ -177,6 +178,11 @@ window.render_game_to_text = () => {
     combo: snapshot.combo,
     maxCombo: snapshot.maxCombo,
     comboSinceSkill: snapshot.comboSinceSkill,
+    skillCharge: snapshot.skillCharge,
+    skillChargeTarget: snapshot.skillChargeTarget,
+    maxActiveSkills: snapshot.maxActiveSkills,
+    nextSkillBurstCount: snapshot.nextSkillBurstCount,
+    lastSkillBurst: snapshot.lastSkillBurst,
     poppedCount: snapshot.poppedCount,
     quickPopCount: snapshot.quickPopCount,
     skillsTriggered: snapshot.skillsTriggered,
@@ -219,14 +225,11 @@ if (location.protocol === 'https:' && 'serviceWorker' in navigator) {
 }
 
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) {
-    audio.syncMusic(true, DEFAULT_MUSIC_VOLUME, false);
-  } else {
-    const phase = controller.getSnapshot().phase;
-    if (phase === 'playing') {
-      audio.syncMusic(true, DEFAULT_MUSIC_VOLUME, true);
-    }
+  if (scene) {
+    scene.syncAudio();
+    return;
   }
+  if (document.hidden) audio.stopMusic();
 });
 
 window.addEventListener('pagehide', () => {

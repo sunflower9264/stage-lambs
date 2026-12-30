@@ -1,4 +1,4 @@
-const CACHE_NAME = 'stage-lambs-cache-v3';
+const CACHE_NAME = 'stage-lambs-cache-v4';
 const CORE_ASSETS = [
   './',
   './manifest.webmanifest',
@@ -25,7 +25,8 @@ const CORE_ASSETS = [
   './art/ui/slot-hole.webp',
   './art/ui/hud-wave-panel.webp',
   './art/ui/hud-score-panel.webp',
-  './art/ui/buff-panel.webp',
+  './art/ui/charge-bar-frame.webp',
+  './art/ui/start-panel.webp',
   './art/ui/toast-banner.webp',
   './art/ui/modal-panel.webp',
   './art/ui/btn-primary.webp',

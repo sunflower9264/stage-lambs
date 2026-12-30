@@ -12,7 +12,7 @@ await mkdir(DIST_ROOT, { recursive: true });
 await cp(resolve(PROJECT_ROOT, 'index.html'), resolve(DIST_ROOT, 'index.html'));
 await cp(resolve(PROJECT_ROOT, 'src'), resolve(DIST_ROOT, 'src'), {
   recursive: true,
-  filter: (source) => !source.endsWith('.test.js'),
+  filter: (source) => !source.endsWith('.test.js') && !source.endsWith('.md'),
 });
 
 for (const entry of await readdir(PUBLIC_ROOT, { withFileTypes: true })) {

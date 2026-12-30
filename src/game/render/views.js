@@ -1154,6 +1154,20 @@ export function drawBoardGlow(context, isRush, width, boardCenterY, boardFrameWi
   context.restore();
 }
 
+const BUFF_ENDING_WARNING_MS = 2000;
+
+function computeBuffEndingState(remainingMs, timeMs, reducedMotion) {
+  if (!Number.isFinite(remainingMs) || remainingMs <= 0 || remainingMs > BUFF_ENDING_WARNING_MS) {
+    return { alphaScale: 1, chaseSpeed: 1 };
+  }
+  if (reducedMotion) {
+    return { alphaScale: 0.56, chaseSpeed: 1 };
+  }
+  const urgency = clamp(1 - remainingMs / BUFF_ENDING_WARNING_MS, 0, 1);
+  const flicker = 0.36 + 0.64 * (0.5 + 0.5 * Math.sin(timeMs * (0.024 + urgency * 0.02)));
+  return { alphaScale: flicker, chaseSpeed: 2 };
+}
+
 export function drawBoardBuffFrame(context, state) {
   if (!state) return;
   const {
@@ -1197,9 +1211,12 @@ export function drawBoardBuffFrame(context, state) {
   }
 
   if (freezeMs > 0) {
+    const ending = computeBuffEndingState(freezeMs, timeMs, reducedMotion);
     const alpha = reducedMotion ? 0.92 : 0.78 + Math.sin(timeMs * 0.006) * 0.16;
     context.save();
-    const prevAlpha = context.globalAlpha;
+    const outerAlpha = context.globalAlpha;
+    const frameAlpha = outerAlpha * ending.alphaScale;
+    context.globalAlpha = frameAlpha;
     roundedRectPath(context, x - 12, y - 12, sizeW + 24, sizeH + 24, radius + 10);
     context.strokeStyle = 'rgba(78, 168, 222, 0.50)';
     context.lineWidth = 18;
@@ -1229,18 +1246,18 @@ export function drawBoardBuffFrame(context, state) {
       g.addColorStop(1, '#4ea8de');
       return g;
     });
-    context.globalAlpha = prevAlpha * alpha;
+    context.globalAlpha = frameAlpha * alpha;
     context.strokeStyle = borderGrad;
     context.lineWidth = 7.5;
     context.stroke();
-    context.globalAlpha = prevAlpha;
+    context.globalAlpha = frameAlpha;
 
     roundedRectPath(context, x - 1, y - 1, sizeW + 2, sizeH + 2, radius + 1);
     context.strokeStyle = 'rgba(240, 252, 255, 0.92)';
     context.lineWidth = 2.4;
     context.stroke();
 
-    const sideStep = reducedMotion ? 0 : Math.floor(timeMs / 180);
+    const sideStep = reducedMotion ? 0 : Math.floor((timeMs * ending.chaseSpeed) / 180);
     for (let i = 0; i < 6; i += 1) {
       const sy = y + 96 + ((sizeH - 192) * i) / 5;
       const lit = (i + sideStep) % 2 === 0;
@@ -1262,9 +1279,13 @@ export function drawBoardBuffFrame(context, state) {
     drawIcicleCluster(context, x + sizeW - 16, y + 16, -0.25 * Math.PI);
     drawIcicleCluster(context, x + 16, y + sizeH - 16, 0.75 * Math.PI);
     drawIcicleCluster(context, x + sizeW - 16, y + sizeH - 16, 0.25 * Math.PI);
+    context.globalAlpha = outerAlpha;
     context.restore();
   } else if (rushMs > 0) {
+    const ending = computeBuffEndingState(rushMs, timeMs, reducedMotion);
     context.save();
+    const outerAlpha = context.globalAlpha;
+    context.globalAlpha = outerAlpha * ending.alphaScale;
     roundedRectPath(context, x - 12, y - 12, sizeW + 24, sizeH + 24, radius + 10);
     context.strokeStyle = 'rgba(244, 192, 72, 0.52)';
     context.lineWidth = 18;
@@ -1294,7 +1315,7 @@ export function drawBoardBuffFrame(context, state) {
     context.stroke();
 
     const bulbCount = 8;
-    const step = reducedMotion ? 0 : Math.floor(timeMs / 120);
+    const step = reducedMotion ? 0 : Math.floor((timeMs * ending.chaseSpeed) / 120);
     for (let i = 0; i < bulbCount; i += 1) {
       const bx = x + 48 + ((sizeW - 96) * i) / (bulbCount - 1);
       const lit = (i + step) % 2 === 0;
@@ -1340,9 +1361,13 @@ export function drawBoardBuffFrame(context, state) {
       drawMultiPointBurst(context, cx, cy, 8, 22, 10, 0.2 + rotDelta, ANTIQUE_GOLD, INK_SEPIA, 2.2);
       drawFourPointStar(context, cx, cy, 13, 4.4, CREAM_PAPER, INK_SEPIA, 1.4);
     }
+    context.globalAlpha = outerAlpha;
     context.restore();
   } else if (cannonMs > 0) {
+    const ending = computeBuffEndingState(cannonMs, timeMs, reducedMotion);
     context.save();
+    const outerAlpha = context.globalAlpha;
+    context.globalAlpha = outerAlpha * ending.alphaScale;
     roundedRectPath(context, x - 12, y - 12, sizeW + 24, sizeH + 24, radius + 10);
     context.strokeStyle = 'rgba(218, 42, 38, 0.52)';
     context.lineWidth = 18;
@@ -1372,7 +1397,7 @@ export function drawBoardBuffFrame(context, state) {
     context.stroke();
 
     const sideCount = 6;
-    const chaseStep = reducedMotion ? 0 : Math.floor(timeMs / 100);
+    const chaseStep = reducedMotion ? 0 : Math.floor((timeMs * ending.chaseSpeed) / 100);
     for (let i = 0; i < sideCount; i += 1) {
       const sy = y + 90 + ((sizeH - 180) * i) / (sideCount - 1);
       const lit = (i + chaseStep) % 2 === 0;
@@ -1402,11 +1427,15 @@ export function drawBoardBuffFrame(context, state) {
       drawFourPointStar(context, cx, cy, 13, 4.4, '#ffd166', INK_SEPIA, 1.5);
       drawFourPointStar(context, cx, cy, 6.5, 2.4, CREAM_PAPER);
     }
+    context.globalAlpha = outerAlpha;
     context.restore();
   } else if (magnetMs > 0) {
+    const ending = computeBuffEndingState(magnetMs, timeMs, reducedMotion);
     const pulse = reducedMotion ? 0.92 : 0.78 + Math.sin(timeMs * 0.011) * 0.18;
     context.save();
-    const prevAlpha = context.globalAlpha;
+    const outerAlpha = context.globalAlpha;
+    const frameAlpha = outerAlpha * ending.alphaScale;
+    context.globalAlpha = frameAlpha;
     roundedRectPath(context, x - 12, y - 12, sizeW + 24, sizeH + 24, radius + 10);
     context.strokeStyle = 'rgba(224, 79, 138, 0.50)';
     context.lineWidth = 18;
@@ -1426,18 +1455,18 @@ export function drawBoardBuffFrame(context, state) {
       g.addColorStop(1, '#e04f8a');
       return g;
     });
-    context.globalAlpha = prevAlpha * pulse;
+    context.globalAlpha = frameAlpha * pulse;
     context.strokeStyle = grad;
     context.lineWidth = 7.5;
     context.stroke();
 
-    context.globalAlpha = prevAlpha;
+    context.globalAlpha = frameAlpha;
     roundedRectPath(context, x - 1, y - 1, sizeW + 2, sizeH + 2, radius + 1);
     context.strokeStyle = 'rgba(255, 247, 224, 0.94)';
     context.lineWidth = 2.5;
     context.stroke();
 
-    const chaseStep = reducedMotion ? 0 : Math.floor(timeMs / 110);
+    const chaseStep = reducedMotion ? 0 : Math.floor((timeMs * ending.chaseSpeed) / 110);
     for (let i = 0; i < 6; i += 1) {
       const sy = y + 90 + ((sizeH - 180) * i) / 5;
       const lit = (i + chaseStep) % 2 === 0;
@@ -1467,6 +1496,7 @@ export function drawBoardBuffFrame(context, state) {
       drawFourPointStar(context, cx, cy, 13, 4.4, '#ffd166', INK_SEPIA, 1.5);
       drawFourPointStar(context, cx, cy, 6, 2.2, CREAM_PAPER);
     }
+    context.globalAlpha = outerAlpha;
     context.restore();
   } else if (isFinalSprint) {
     const shimmer = reducedMotion ? 0.45 : 0.34 + Math.sin(timeMs * 0.012) * 0.18;
@@ -1604,6 +1634,43 @@ export function clipSlotArch(context, view) {
   context.lineTo(left, lipEdgeY);
   context.closePath();
   context.clip();
+}
+
+export function drawThornArmingSill(context, view, progress, timeMs = 0, reducedMotion = false) {
+  if (!view || !Number.isFinite(progress) || progress < 0) return;
+  const clamped = clamp(progress, 0, 1);
+  const slotSize = view.slotSize ?? Math.round(view.diameter * 1.12);
+  const lipLeftX = view.restX - slotSize * 0.42;
+  const lipRightX = view.restX + slotSize * 0.42;
+  const lipEdgeY = view.restY + slotSize * 0.355;
+  const lipMidY = view.restY + slotSize * 0.425;
+  const pulse = reducedMotion
+    ? 0.85
+    : 0.55 + 0.45 * (0.5 + 0.5 * Math.sin(timeMs * 0.055 + view.index));
+  const fade = (1 - clamped * 0.35) * pulse;
+
+  context.save();
+  const prevAlpha = context.globalAlpha;
+  context.lineCap = 'round';
+
+  context.globalAlpha = prevAlpha * fade * 0.9;
+  context.strokeStyle = '#c92434';
+  context.lineWidth = 4.2;
+  context.beginPath();
+  context.moveTo(lipLeftX, lipEdgeY);
+  context.quadraticCurveTo(view.restX, lipMidY, lipRightX, lipEdgeY);
+  context.stroke();
+
+  context.globalAlpha = prevAlpha * fade * 0.95;
+  context.strokeStyle = '#ffd166';
+  context.lineWidth = 1.6;
+  context.beginPath();
+  context.moveTo(lipLeftX + 10, lipEdgeY + 0.5);
+  context.quadraticCurveTo(view.restX, lipMidY - 0.5, lipRightX - 10, lipEdgeY + 0.5);
+  context.stroke();
+
+  context.globalAlpha = prevAlpha;
+  context.restore();
 }
 
 export function drawSlotExpiryUrgency(context, view, progress, timeMs = 0, reducedMotion = false) {

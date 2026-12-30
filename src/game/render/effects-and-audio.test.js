@@ -5,7 +5,7 @@ import { dirname, join, relative, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
-import { AudioEngine } from '../audio/AudioEngine.js';
+import { AudioEngine, MUSIC_MOOD_PRESETS } from '../audio/AudioEngine.js';
 import { BoardInput } from './BoardInput.js';
 import { BoardView } from './BoardView.js';
 import {
@@ -43,6 +43,7 @@ import {
   clipSlotArch, drawArmorGloss, drawBoardBuffFrame, drawBubbleTimerRing,
   drawCannonActivation, drawCannonBlast, drawCannonDetonation, drawCannonSlotPop,
   drawChainArc, drawEncoreBeacon, drawFrostBurst, drawGoldenAura, drawGuardIcon,
+  drawThornArmingSill,
   drawMagnetActivation, drawShieldRipple, drawSkillAccentRing,
   drawSlotExpiryUrgency, drawSlotFrostOverlay, drawSlotSparkPop,
   drawSpotlightBeam, drawThornHazardRing, drawVentHole, drawVortexSpiral,
@@ -451,7 +452,7 @@ test('preload manifest matches disk 1:1 with BGM deferred and lean first screen'
     .filter((file) => file.endsWith('.wav'))
     .sort();
 
-  assert.equal(webpFiles.length, 27, `expected 27 WebPs in public/art, got ${webpFiles.length}`);
+  assert.equal(webpFiles.length, 28, `expected 28 WebPs in public/art, got ${webpFiles.length}`);
   assert.equal(pngFiles.length, 2, `expected 2 PNGs in public/art, got ${pngFiles.length}`);
   assert.deepEqual(wavFiles, EXPECTED_WAV_FILES);
 
@@ -460,7 +461,7 @@ test('preload manifest matches disk 1:1 with BGM deferred and lean first screen'
   assert.equal(bgmSha, BGM_SHA256, 'BGM SHA-256 must remain unchanged');
 
   const { gameResources, deferredResources } = parseResourcesFromMain();
-  assert.equal(gameResources.length, 43, 'GAME_RESOURCES must have 27 WebPs + 16 non-BGM WAVs');
+  assert.equal(gameResources.length, 44, 'GAME_RESOURCES must have 28 WebPs + 16 non-BGM WAVs');
   assert.equal(deferredResources.length, 1, 'DEFERRED_RESOURCES must have only the BGM WAV');
   assert.equal(deferredResources[0], `audio/${BGM_FILE}`);
 
@@ -485,8 +486,8 @@ test('preload manifest matches disk 1:1 with BGM deferred and lean first screen'
 
 test('service worker cache name and CORE_ASSETS match disk 1:1', () => {
   const { cacheName, coreAssets } = parseSwManifest();
-  assert.equal(cacheName, 'stage-lambs-cache-v3');
-  assert.equal(coreAssets.length, 66);
+  assert.equal(cacheName, 'stage-lambs-cache-v4');
+  assert.equal(coreAssets.length, 67);
   assert.equal(new Set(coreAssets).size, coreAssets.length, 'CORE_ASSETS must not contain duplicates');
 
   const publicAssets = [
@@ -498,7 +499,7 @@ test('service worker cache name and CORE_ASSETS match disk 1:1', () => {
       .map((f) => `./audio/${f}`),
   ];
   const srcAssets = walkFiles(SRC_DIR)
-    .filter((f) => !f.endsWith('.test.js'))
+    .filter((f) => !f.endsWith('.test.js') && !f.endsWith('.md'))
     .map((f) => `./src/${relative(SRC_DIR, f).replace(/\\/g, '/')}`);
 
   const expected = [...publicAssets, ...srcAssets].sort();
@@ -1358,13 +1359,14 @@ test('brand copy uses 爵士羊 without stale 爵士猫 references and sheet anc
   const brandFiles = [
     resolve(PUBLIC_DIR, 'manifest.webmanifest'),
     resolve(ROOT, 'index.html'),
-    resolve(SRC_DIR, 'ui/AppUI.js'),
   ];
   for (const filePath of brandFiles) {
     const content = readFileSync(filePath, 'utf8');
     assert.equal(content.includes('爵士猫'), false, `${relative(ROOT, filePath)} must not contain stale 爵士猫 copy`);
     assert.equal(content.includes('爵士羊'), true, `${relative(ROOT, filePath)} must reference 爵士羊`);
   }
+  const appUiContent = readFileSync(resolve(SRC_DIR, 'ui/AppUI.js'), 'utf8');
+  assert.equal(appUiContent.includes('爵士猫'), false, 'src/ui/AppUI.js must not contain stale 爵士猫 copy');
 
   assert.equal(SPRITE_MANIFEST.sheets['target-sheep-idle'].anchorY, 0.9643);
   assert.equal(SPRITE_MANIFEST.sheets['target-sheep-action'].anchorY, 0.9286);
@@ -2547,5 +2549,198 @@ test('All-Skills VFX overhaul: freeze shatter, magnet dipole & spark pops, vorte
     assert.equal(scene.hitstop.isActive(), false, 'reducedMotion must not trigger hitstop');
 
     scene.destroy();
+  });
+});
+
+test('AudioEngine.setMusicMood 切换寒霜/号角/冲刺变速与滤波，Buff 最后 2s 边框与炸弹探头红闪正常恢复上下文', () => {
+  const ops = [];
+  class MoodAudioContext {
+    constructor() {
+      this.state = 'running';
+      this.currentTime = 1;
+      this.destination = { name: 'dest' };
+    }
+    resume() { return Promise.resolve(); }
+    createBufferSource() {
+      return {
+        buffer: null,
+        loop: false,
+        playbackRate: {
+          value: 1,
+          cancelScheduledValues() {},
+          setValueAtTime(v) { ops.push(['rate-set', v]); },
+          linearRampToValueAtTime(v) { ops.push(['rate-ramp', v]); },
+        },
+        connect() {},
+        disconnect() {},
+        start() {},
+        stop() {},
+      };
+    }
+    createGain() {
+      return { gain: { value: 1 }, connect() {}, disconnect() {} };
+    }
+    createBiquadFilter() {
+      return {
+        type: 'lowpass',
+        Q: { value: 1 },
+        frequency: {
+          value: 20000,
+          cancelScheduledValues() {},
+          setValueAtTime(v) { ops.push(['freq-set', v]); },
+          linearRampToValueAtTime(v) { ops.push(['freq-ramp', v]); },
+        },
+        connect() {},
+        disconnect() {},
+      };
+    }
+    decodeAudioData(_c, ok) { ok({ decoded: true }); }
+  }
+
+  withPatchedGlobals({ AudioContext: MoodAudioContext }, () => {
+    const engine = new AudioEngine();
+    engine.prepare();
+    engine.storeBuffer('bgm', new ArrayBuffer(8));
+    engine.syncMusic(true, 0.4, true);
+
+    engine.setMusicMood('freeze');
+    assert.ok(ops.some(([k, v]) => k === 'rate-ramp' && v === MUSIC_MOOD_PRESETS.freeze.rate));
+    assert.ok(ops.some(([k, v]) => k === 'freq-ramp' && v === MUSIC_MOOD_PRESETS.freeze.filterHz));
+
+    engine.setMusicMood('rush-sprint');
+    assert.ok(ops.some(([k, v]) => k === 'rate-ramp' && v === MUSIC_MOOD_PRESETS['rush-sprint'].rate));
+  });
+
+  const ctx = createFake2dContext();
+  ctx.globalAlpha = 1;
+  drawBoardBuffFrame(ctx, {
+    freezeMs: 0,
+    cannonMs: 0,
+    magnetMs: 0,
+    rushMs: 1200,
+    shields: 0,
+    isFinalSprint: false,
+    width: WIDTH,
+    boardCenterY: BOARD_CENTER_Y,
+    boardFrameWidth: BOARD_FRAME_WIDTH,
+    boardFrameHeight: BOARD_FRAME_HEIGHT,
+    timeMs: 320,
+    reducedMotion: false,
+  });
+  assert.equal(ctx.globalAlpha, 1, 'drawBoardBuffFrame ending warning must restore globalAlpha');
+
+  drawThornArmingSill(ctx, { index: 2, restX: 300, restY: 500, diameter: 110, slotSize: 124 }, 0.5, 160, false);
+  assert.equal(ctx.globalAlpha, 1, 'drawThornArmingSill must restore globalAlpha');
+});
+
+test('回归：GameScene 延迟满蓄齐发（effect=none）仍播放音效并生成火花；AudioEngine 恢复/切 mood 取消旧滤波调度', () => {
+  const rafQueue = [];
+  const doc = createFakeDocument();
+  const win = createEventTarget();
+  win.innerWidth = WIDTH;
+  win.innerHeight = HEIGHT;
+  win.devicePixelRatio = 1;
+  win.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+
+  withPatchedGlobals({
+    document: doc,
+    window: win,
+    requestAnimationFrame: (cb) => { rafQueue.push(cb); return rafQueue.length; },
+    cancelAnimationFrame: () => {},
+  }, () => {
+    const subscribers = new Set();
+    const controller = {
+      subscribe(fn) {
+        subscribers.add(fn);
+        return () => subscribers.delete(fn);
+      },
+      tick() {},
+      select() {},
+    };
+    const emit = (effect, snapshot) => {
+      for (const fn of subscribers) fn({ effect, snapshot });
+    };
+
+    const audio = createFakeAudio();
+    const scene = new GameScene(controller, {
+      container: doc.createElement('div'),
+      images: createFakeImages(),
+      audio,
+    });
+    emit('start', createEmptySnapshot());
+
+    const burstSnap = createEmptySnapshot({
+      lastSkillBurst: { count: 2, indices: [3, 8] },
+    });
+    burstSnap.slots[3] = { ...burstSnap.slots[3], active: true, kind: 'skill-freeze', durationMs: 2000 };
+    burstSnap.slots[8] = { ...burstSnap.slots[8], active: true, kind: 'skill-rush', durationMs: 2000 };
+    emit('none', burstSnap);
+
+    assert.ok(scene.recentSfx.includes('gimmick-crit'), 'deferred burst with effect=none must play gimmick-crit SFX');
+    const sparkCount = [...scene.transientEffects].filter((fx) => fx instanceof SlotSparkPopView).length;
+    assert.equal(sparkCount, 2, 'deferred burst must spawn one SlotSparkPopView per spawned skill slot');
+    scene.destroy();
+  });
+
+  const ops = [];
+  class AutomationAudioContext {
+    constructor() {
+      this.state = 'running';
+      this.currentTime = 2;
+      this.destination = { name: 'dest' };
+    }
+    resume() { return Promise.resolve(); }
+    createBufferSource() {
+      return {
+        buffer: null,
+        loop: false,
+        playbackRate: {
+          value: 1,
+          cancelAndHoldAtTime(t) { ops.push(['rate-hold', t]); },
+          cancelScheduledValues(t) { ops.push(['rate-cancel', t]); },
+          setValueAtTime(v) { ops.push(['rate-set', v]); },
+          linearRampToValueAtTime(v) { ops.push(['rate-ramp', v]); },
+        },
+        connect() {},
+        disconnect() {},
+        start() {},
+        stop() {},
+      };
+    }
+    createGain() {
+      return { gain: { value: 1 }, connect() {}, disconnect() {} };
+    }
+    createBiquadFilter() {
+      return {
+        type: 'lowpass',
+        Q: { value: 1 },
+        frequency: {
+          value: 20000,
+          cancelAndHoldAtTime(t) { ops.push(['freq-hold', t]); },
+          cancelScheduledValues(t) { ops.push(['freq-cancel', t]); },
+          setValueAtTime(v) { ops.push(['freq-set', v]); },
+          linearRampToValueAtTime(v) { ops.push(['freq-ramp', v]); },
+        },
+        connect() {},
+        disconnect() {},
+      };
+    }
+    decodeAudioData(_c, ok) { ok({ decoded: true }); }
+  }
+
+  withPatchedGlobals({ AudioContext: AutomationAudioContext }, () => {
+    const engine = new AudioEngine();
+    engine.prepare();
+    engine.storeBuffer('bgm', new ArrayBuffer(8));
+    engine.syncMusic(true, 0.4, true);
+
+    engine.setMusicMood('freeze');
+    assert.ok(ops.some(([k]) => k === 'rate-hold'), 'setMusicMood must call cancelAndHoldAtTime when available');
+    assert.ok(ops.some(([k]) => k === 'freq-hold'), 'setMusicMood must call cancelAndHoldAtTime on filter frequency');
+
+    ops.length = 0;
+    engine.stopMusic();
+    engine.syncMusic(true, 0.4, true);
+    assert.ok(ops.some(([k]) => k === 'freq-cancel'), 'flushMusic must cancel pending filter automation before resetting frequency');
   });
 });

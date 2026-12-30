@@ -174,6 +174,7 @@ test('正反馈、过波与技能触发震动；empty-miss、quota-miss、hurt�
     assert.equal(controller.getSnapshot().shields, 1);
 
     placeSlot(controller, 15, 'thorn', 1850);
+    controller.session.slots[15].elapsedMs = 200;
     controller.select(15);
     assert.equal(calls.length, beforeGuard + 2);
     assert.equal(controller.getSnapshot().shields, 0);
@@ -191,6 +192,7 @@ test('正反馈、过波与技能触发震动；empty-miss、quota-miss、hurt�
 
     // hurt (thorn) must NOT vibrate
     placeSlot(controller, 17, 'thorn', 1850);
+    controller.session.slots[17].elapsedMs = 200;
     controller.select(17);
     assert.equal(controller.getSnapshot().hearts, 1);
     assert.equal(calls.length, afterPositive);
@@ -419,4 +421,37 @@ test('getSnapshot 无副作用，localStorage 仅在过波/结算/重开时落�
   } finally {
     ls.restore();
   }
+});
+
+test('GameController 快照同步蓄能仪字段与满蓄齐发事件且在下次交互清零 lastSkillBurst', () => {
+  const controller = new GameController(fixedRandom);
+  controller.start();
+  const initial = controller.getSnapshot();
+  assert.equal(initial.skillCharge, 0);
+  assert.equal(initial.skillChargeTarget, 8);
+  assert.equal(initial.maxActiveSkills, 1);
+  assert.equal(initial.nextSkillBurstCount, 1);
+  assert.equal(initial.lastSkillBurst, null);
+
+  // Trigger an immediate burst on wave 8 (target = 5, baseSkillBurstCount = 2)
+  controller.session.wave = 8;
+  controller.session.skillCharge = 4;
+  for (const slot of controller.session.slots) {
+    slot.active = false;
+    slot.kind = 'empty';
+    slot.armor = 0;
+  }
+  placeSlot(controller, 5, 'bubble');
+  controller.session.slots[5].elapsedMs = 600; // +1 charge -> 5 -> burst!
+  controller.select(5);
+  const burstSnap = controller.getSnapshot();
+  assert.equal(burstSnap.skillCharge, 0);
+  assert.equal(burstSnap.skillChargeTarget, 5);
+  assert.equal(burstSnap.maxActiveSkills, 3);
+  assert.equal(burstSnap.lastSkillBurst?.count, 2);
+  assert.equal(burstSnap.lastSkillBurst?.indices.length, 2);
+
+  // Subsequent tick clears transient lastSkillBurst
+  controller.tick(STATE_TICK_MS, true);
+  assert.equal(controller.getSnapshot().lastSkillBurst, null);
 });

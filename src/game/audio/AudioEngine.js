@@ -1,4 +1,36 @@
 export const DEFAULT_MUSIC_VOLUME = 0.4;
+export const MUSIC_MOOD_PRESETS = Object.freeze({
+  normal: Object.freeze({ rate: 1.0, filterHz: 20000 }),
+  freeze: Object.freeze({ rate: 0.90, filterHz: 1450 }),
+  sprint: Object.freeze({ rate: 1.04, filterHz: 20000 }),
+  rush: Object.freeze({ rate: 1.06, filterHz: 20000 }),
+  'rush-sprint': Object.freeze({ rate: 1.08, filterHz: 20000 }),
+});
+
+function rampAudioParam(param, target, now, durationSec) {
+  if (!param) return;
+  try {
+    if (Number.isFinite(now)) {
+      if (durationSec > 0 && typeof param.cancelAndHoldAtTime === 'function') {
+        param.cancelAndHoldAtTime(now);
+      } else if (typeof param.cancelScheduledValues === 'function') {
+        param.cancelScheduledValues(now);
+      }
+    }
+    if (
+      durationSec > 0
+      && typeof param.setValueAtTime === 'function'
+      && typeof param.linearRampToValueAtTime === 'function'
+      && Number.isFinite(now)
+    ) {
+      param.setValueAtTime(Number.isFinite(param.value) ? param.value : target, now);
+      param.linearRampToValueAtTime(target, now + durationSec);
+    } else {
+      param.value = target;
+    }
+  } catch {
+  }
+}
 
 export class AudioEngine {
   constructor() {
@@ -9,6 +41,8 @@ export class AudioEngine {
     this.decoding = new Set();
     this.musicSource = null;
     this.musicGain = null;
+    this.musicFilter = null;
+    this.musicMood = 'normal';
     this.musicState = { enabled: false, volume: DEFAULT_MUSIC_VOLUME, shouldPlay: false };
   }
 
@@ -160,6 +194,24 @@ export class AudioEngine {
     this.stopMusicSource();
   }
 
+  setMusicMood(mood = 'normal') {
+    const nextMood = Object.prototype.hasOwnProperty.call(MUSIC_MOOD_PRESETS, mood) ? mood : 'normal';
+    if (nextMood === this.musicMood) return;
+    this.musicMood = nextMood;
+    this.applyMusicMood(0.18);
+  }
+
+  applyMusicMood(rampSec = 0) {
+    const preset = MUSIC_MOOD_PRESETS[this.musicMood] ?? MUSIC_MOOD_PRESETS.normal;
+    const now = this.context?.currentTime;
+    if (this.musicSource?.playbackRate) {
+      rampAudioParam(this.musicSource.playbackRate, preset.rate, now, rampSec);
+    }
+    if (this.musicFilter?.frequency) {
+      rampAudioParam(this.musicFilter.frequency, preset.filterHz, now, rampSec);
+    }
+  }
+
   flushMusic() {
     const { enabled, shouldPlay } = this.musicState;
     if (!enabled || !shouldPlay || !this.context || this.context.state === 'closed') {
@@ -175,9 +227,30 @@ export class AudioEngine {
       source = this.context.createBufferSource();
       source.buffer = buffer;
       source.loop = true;
+      const moodPreset = MUSIC_MOOD_PRESETS[this.musicMood] ?? MUSIC_MOOD_PRESETS.normal;
+      if (source.playbackRate) {
+        source.playbackRate.value = moodPreset.rate;
+      }
       if (!this.musicGain) {
         this.musicGain = this.context.createGain();
-        this.musicGain.connect(this.getMasterBus());
+        if (typeof this.context.createBiquadFilter === 'function') {
+          try {
+            const filter = this.context.createBiquadFilter();
+            filter.type = 'lowpass';
+            if (filter.Q) filter.Q.value = 0.7;
+            if (filter.frequency) filter.frequency.value = moodPreset.filterHz;
+            this.musicGain.connect(filter);
+            filter.connect(this.getMasterBus());
+            this.musicFilter = filter;
+          } catch {
+            this.musicFilter = null;
+            this.musicGain.connect(this.getMasterBus());
+          }
+        } else {
+          this.musicGain.connect(this.getMasterBus());
+        }
+      } else if (this.musicFilter?.frequency) {
+        rampAudioParam(this.musicFilter.frequency, moodPreset.filterHz, this.context.currentTime, 0);
       }
       const gainParam = this.musicGain.gain;
       const now = this.context.currentTime;

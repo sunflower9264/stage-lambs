@@ -1,3 +1,4 @@
+import { THORN_ARMING_MS } from '../core/GameSession.js';
 import { drawSlotContactShadow } from './cinemaFilter.js';
 import { distanceBetween } from './effects.js';
 import {
@@ -16,7 +17,7 @@ import {
   SlotSparkPopView, SpotlightBeamView, Sprite, VortexSpiralView,
   clipSlotArch, drawBoardBuffFrame, drawBoardGlow,
   drawGoldenAura, drawSlotExpiryUrgency,
-  drawSlotFrostOverlay, drawSprite, drawVentHole,
+  drawSlotFrostOverlay, drawSprite, drawThornArmingSill, drawVentHole,
 } from './views.js';
 
 export class BoardView {
@@ -297,6 +298,8 @@ export class BoardView {
       if (view.active && !view.exiting) {
         if (isFrozen) {
           drawSlotFrostOverlay(context, view, timeMs, reduced);
+        } else if (view.kind === 'thorn' && view.elapsedMs < THORN_ARMING_MS) {
+          drawThornArmingSill(context, view, view.elapsedMs / THORN_ARMING_MS, timeMs, reduced);
         } else if (view.isUrgent) {
           drawSlotExpiryUrgency(context, view, view.urgencyRatio, timeMs, reduced);
         }

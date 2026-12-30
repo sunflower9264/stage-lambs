@@ -22,12 +22,19 @@ import {
   MIN_SKILL_LIFETIME_MS,
   MISTAKE_DEBOUNCE_MS,
   OFFENSIVE_EMPTY_REFILL_MS,
+  THORN_ARMING_MS,
   THORN_SAFE_COOLDOWN_MS,
+  WAVE_TRANSITION_SAFE_MS,
   pointsForCombo,
   QUICK_POP_WINDOW_MS,
   RANKS,
   RUSH_SCORE_MULTIPLIER,
+  SKILL_CHARGE_BASE,
+  SKILL_CHARGE_GOLDEN_BONUS,
+  SKILL_CHARGE_QUICK_BONUS,
+  SKILL_CHARGE_SPRINT_BONUS,
   SKILL_COMBO_GUARANTEE,
+  SKILL_EXPIRE_CHARGE_REFUND,
   SKILL_EXPIRE_PITY_REFUND,
   VORTEX_BASE_MULTIPLIER,
   VORTEX_CROWD_MULTIPLIER,
@@ -46,8 +53,12 @@ import {
   TIMED_BUFF_FALLBACK_ORDER,
   TIMED_SKILL_IDS,
 } from './skills.js';
-import { resolveSkillPanelState } from '../../ui/AppUI.js';
-import { getWaveConfig } from './waves.js';
+import {
+  resolveChargeMeterState,
+  resolveGameOverGap,
+  resolveSkillPanelState,
+} from '../../ui/AppUI.js';
+import { getWaveConfig, GOLD_BLITZ_THORN_SCALE } from './waves.js';
 
 function setSlot(session, index, overrides) {
   const slot = session.slots[index];
@@ -209,6 +220,9 @@ test('waves.js 18s 波次、递增配额、主题波次与后期上限符合 sta
     goldenLifetimeMs: 1400,
     thornLifetimeMs: 1850,
     maxActiveThorns: 1,
+    skillChargeTarget: 8,
+    maxActiveSkills: 1,
+    baseSkillBurstCount: 1,
     armorChance: 0.12,
     goldenChance: 0.10,
     thornChance: 0.10,
@@ -233,6 +247,7 @@ test('waves.js 18s 波次、递增配额、主题波次与后期上限符合 sta
   assert.equal(w6.themeLabel, '金星狂欢');
   assert.equal(w6.themeShortLabel, '金星');
   assert.equal(w6.goldenChance, 0.245); // 0.10 + 0.025 + 0.12
+  assert.equal(w6.thornChance, Math.round(Math.min(0.30, 0.10 + 5 * 0.018) * GOLD_BLITZ_THORN_SCALE * 1000) / 1000);
   assert.equal(w6.spawnIntervalMs, Math.max(200, Math.round((620 - 5 * 36) * 0.9)));
 
   const w12 = getWaveConfig(12);
@@ -259,7 +274,12 @@ test('waves.js 18s 波次、递增配额、主题波次与后期上限符合 sta
   assert.equal(w20.armorChance, 0.26);
   assert.equal(w20.goldenChance, 0.16);
   assert.equal(w20.thornChance, 0.30);
-  assert.equal(w20.skillChance, 0.09);
+  assert.equal(w20.skillChance, 0.14);
+  assert.equal(w20.skillChargeTarget, 4);
+  assert.equal(w20.maxActiveSkills, 3);
+  assert.equal(w20.baseSkillBurstCount, 2);
+  assert.equal(getWaveConfig(6).skillChance, 0.125); // 0.07 + 5*0.005 + 0.03
+  assert.equal(getWaveConfig(18).skillChance, 0.17); // capped at 0.17 on gold-blitz
   assert.ok(w20.armorChance + w20.goldenChance + w20.thornChance + w20.skillChance <= 1);
   assert.ok(getWaveConfig(15).armorChance <= 0.38);
   assert.ok(getWaveConfig(18).goldenChance <= 0.30);
@@ -270,7 +290,25 @@ test('waves.js 18s 波次、递增配额、主题波次与后期上限符合 sta
       `wave ${wave} thornLifetimeMs (${cfg.thornLifetimeMs}) should not exceed bubbleLifetimeMs (${cfg.bubbleLifetimeMs})`,
     );
     assert.ok(cfg.maxActiveThorns >= 1 && cfg.maxActiveThorns <= 4);
+    assert.ok(
+      cfg.armorChance + cfg.goldenChance + cfg.thornChance + cfg.skillChance <= 1,
+      `wave ${wave} total special chances must not exceed 1.0`,
+    );
   }
+  assert.equal(getWaveConfig(2).skillChargeTarget, 8);
+  assert.equal(getWaveConfig(3).skillChargeTarget, 7);
+  assert.equal(getWaveConfig(4).skillChargeTarget, 7);
+  assert.equal(getWaveConfig(5).skillChargeTarget, 6);
+  assert.equal(getWaveConfig(7).skillChargeTarget, 6);
+  assert.equal(getWaveConfig(8).skillChargeTarget, 5);
+  assert.equal(getWaveConfig(10).skillChargeTarget, 5);
+  assert.equal(getWaveConfig(11).skillChargeTarget, 4);
+  assert.equal(getWaveConfig(3).maxActiveSkills, 1);
+  assert.equal(getWaveConfig(4).maxActiveSkills, 2);
+  assert.equal(getWaveConfig(7).maxActiveSkills, 2);
+  assert.equal(getWaveConfig(8).maxActiveSkills, 3);
+  assert.equal(getWaveConfig(7).baseSkillBurstCount, 1);
+  assert.equal(getWaveConfig(8).baseSkillBurstCount, 2);
   assert.equal(getWaveConfig(2).maxActiveThorns, 1);
   assert.equal(getWaveConfig(3).maxActiveThorns, 2);
   assert.equal(getWaveConfig(6).maxActiveThorns, 2);
@@ -453,6 +491,11 @@ test('start() 初始化完整快照（含新字段）并生成 3 颗开局可点
   assert.equal(snapshot.combo, 0);
   assert.equal(snapshot.maxCombo, 0);
   assert.equal(snapshot.comboSinceSkill, 0);
+  assert.equal(snapshot.skillCharge, 0);
+  assert.equal(snapshot.skillChargeTarget, 8);
+  assert.equal(snapshot.maxActiveSkills, 1);
+  assert.equal(snapshot.nextSkillBurstCount, 1);
+  assert.equal(snapshot.lastSkillBurst, null);
   assert.equal(snapshot.poppedCount, 0);
   assert.equal(snapshot.quickPopCount, 0);
   assert.equal(snapshot.skillsTriggered, 0);
@@ -486,7 +529,8 @@ test('点击普通/黄金/快速破泡得分、配额与连击倍率准确', () 
   const r1 = session.select(0);
   assert.equal(r1.effect, 'quick-pop');
   assert.equal(r1.snapshot.combo, 1);
-  assert.equal(r1.snapshot.comboSinceSkill, 1);
+  assert.equal(r1.snapshot.skillCharge, 2); // base + quick
+  assert.equal(r1.snapshot.comboSinceSkill, 2);
   assert.equal(r1.snapshot.wavePopped, 1);
   assert.equal(r1.snapshot.quickPopCount, 1);
   assert.equal(r1.snapshot.lastQuickPop, true);
@@ -495,6 +539,7 @@ test('点击普通/黄金/快速破泡得分、配额与连击倍率准确', () 
   const r2 = session.select(1);
   assert.equal(r2.effect, 'pop');
   assert.equal(r2.snapshot.combo, 2);
+  assert.equal(r2.snapshot.skillCharge, 3); // +1 normal
   assert.equal(r2.snapshot.wavePopped, 2);
   assert.equal(r2.snapshot.quickPopCount, 1);
   assert.equal(r2.snapshot.lastQuickPop, false);
@@ -503,7 +548,8 @@ test('点击普通/黄金/快速破泡得分、配额与连击倍率准确', () 
   const r3 = session.select(2);
   assert.equal(r3.effect, 'quick-pop');
   assert.equal(r3.snapshot.combo, 3);
-  assert.equal(r3.snapshot.comboSinceSkill, 3);
+  assert.equal(r3.snapshot.skillCharge, 6); // +3 quick golden
+  assert.equal(r3.snapshot.comboSinceSkill, 6);
   assert.equal(r3.snapshot.wavePopped, 3);
   assert.equal(r3.snapshot.quickPopCount, 2);
   assert.equal(r3.snapshot.poppedCount, 3);
@@ -538,7 +584,8 @@ test('装甲泡首击破甲涨连击吃快破/双倍倍率，不计配额；次�
   assert.equal(rushCrack.effect, 'armor-break');
   assert.equal(session.slots[6].elapsedMs, 0);
   assert.equal(rushCrack.snapshot.combo, 2);
-  assert.equal(rushCrack.snapshot.comboSinceSkill, 2);
+  assert.equal(rushCrack.snapshot.skillCharge, 3); // 1 normal + 2 quick armor-break
+  assert.equal(rushCrack.snapshot.comboSinceSkill, 3);
   assert.equal(
     rushCrack.snapshot.lastScoreDelta,
     Math.round(pointsForCombo(2) * 1.5 * RUSH_SCORE_MULTIPLIER),
@@ -559,16 +606,18 @@ test('空洞仅断连不扣心 (empty-miss)，刺泡扣心直至 gameover (thorn
   const session = new GameSession(() => 0);
   session.start();
   clearAllSlots(session);
-  setSlot(session, 3, { kind: 'bubble' });
+  setSlot(session, 3, { kind: 'bubble', elapsedMs: 600 });
   session.select(3);
   assert.equal(session.combo, 1);
-  assert.equal(session.comboSinceSkill, 1);
+  assert.equal(session.skillCharge, 1);
 
+  session.skillCharge = 5;
   const m1 = session.select(0);
   assert.equal(m1.effect, 'empty-miss');
   assert.equal(m1.snapshot.hearts, MAX_HEARTS);
   assert.equal(m1.snapshot.combo, 0);
-  assert.equal(m1.snapshot.comboSinceSkill, 0);
+  assert.equal(m1.snapshot.skillCharge, 2); // Math.floor(5 / 2)
+  assert.equal(m1.snapshot.comboSinceSkill, 2);
   assert.equal(m1.snapshot.waveDamaged, false);
   assert.equal(m1.snapshot.lastSelectedIndex, 0);
 
@@ -584,9 +633,9 @@ test('空洞仅断连不扣心 (empty-miss)，刺泡扣心直至 gameover (thorn
   clearAllSlots(session);
   session.combo = 5;
   session.comboSinceSkill = 5;
-  setSlot(session, 4, { kind: 'thorn' });
-  setSlot(session, 5, { kind: 'thorn' });
-  setSlot(session, 6, { kind: 'thorn' });
+  setSlot(session, 4, { kind: 'thorn', elapsedMs: THORN_ARMING_MS });
+  setSlot(session, 5, { kind: 'thorn', elapsedMs: THORN_ARMING_MS });
+  setSlot(session, 6, { kind: 'thorn', elapsedMs: THORN_ARMING_MS });
   const t1 = session.select(4);
   assert.equal(t1.effect, 'hurt');
   assert.equal(t1.snapshot.combo, 0);
@@ -613,13 +662,20 @@ test('自然过期不重置连击与保底，闲置节奏衰减在 1600ms 仅断
   session.combo = 6;
   session.comboSinceSkill = 6;
 
-  // Thorn and skill expiry do not populate lastExpiredIndices; skill refunds pity to 4
+  // Thorn and skill expiry do not populate lastExpiredIndices; skill keeps >= half charge untouched
   const t1 = session.advanceTime(350);
   assert.equal(t1.snapshot.slots[3].active, false);
   assert.equal(t1.snapshot.slots[4].active, false);
   assert.equal(t1.snapshot.combo, 6);
-  assert.equal(t1.snapshot.comboSinceSkill, SKILL_EXPIRE_PITY_REFUND);
+  assert.equal(t1.snapshot.skillCharge, 6);
   assert.deepEqual(t1.snapshot.lastExpiredIndices, []);
+
+  // When skillCharge < floor(target / 2), natural skill expiry refunds +SKILL_EXPIRE_CHARGE_REFUND
+  setSlot(session, 12, { kind: 'skill-freeze', elapsedMs: 0, durationMs: 100 });
+  session.skillCharge = 1;
+  session.advanceTime(100);
+  assert.equal(session.slots[12].active, false);
+  assert.equal(session.skillCharge, 1 + SKILL_EXPIRE_CHARGE_REFUND);
 
   // Natural expiry of bubble, armor, golden populates lastExpiredIndices without resetting combo or comboSinceSkill
   session.comboSinceSkill = 6;
@@ -837,7 +893,7 @@ test('skill-guard 回血/护盾/满溢三档结算、护盾仅防炸弹不免配
   session.combo = 6;
   session.comboSinceSkill = 5;
   session.waveDamaged = false;
-  setSlot(session, 3, { kind: 'thorn' });
+  setSlot(session, 3, { kind: 'thorn', elapsedMs: THORN_ARMING_MS });
   const blockedThorn = session.select(3);
   assert.equal(blockedThorn.effect, 'shield-block');
   assert.equal(blockedThorn.snapshot.lastShieldBlocked, 'thorn');
@@ -950,7 +1006,8 @@ test('skill-magnet 激活补刷空盘、加速刷泡、支持破盔连爆、连�
   assert.equal(c1.snapshot.slots[7].active, true);
   assert.equal(c1.snapshot.slots[1].active, true);
   assert.equal(c1.snapshot.combo, 3);
-  assert.equal(c1.snapshot.comboSinceSkill, 1); // only primary hit increments pity
+  assert.equal(c1.snapshot.skillCharge, 2); // only primary quick-pop increments charge (+2), magnet chain adds 0
+  assert.equal(c1.snapshot.comboSinceSkill, 2);
   assert.equal(c1.snapshot.poppedCount, 3);
   assert.equal(c1.snapshot.wavePopped, 3);
   const expectedC1 = Math.round(pointsForCombo(2) * 1.5) + Math.round(pointsForCombo(3) * 3);
@@ -1026,44 +1083,58 @@ test('skill-rush 1.5× 得分、0.65× 间隔、不清现存棘刺不瞬刷金�
   assert.equal(ext.snapshot.activeBuffs.rushMs, BOARD_SKILLS['skill-rush'].maxDurationMs);
 });
 
-test('8 连击保底刷奇物不提前清零、同屏仅限 1 奇物、最短寿命 1400ms 且过期返还 4 保底', () => {
+test('动态蓄能满格齐发、同屏上限门控、最短寿命 1400ms、过期低槽返还与点奇物保蓄能', () => {
   const session = new GameSession(() => 0.99);
   session.start();
   clearAllSlots(session);
-  session.wave = 20; // bubbleLifetimeMs = 1250 (< MIN_SKILL_LIFETIME_MS = 1400)
-  session.comboSinceSkill = SKILL_COMBO_GUARANTEE;
+  session.wave = 1; // target = 8, maxActiveSkills = 1, baseSkillBurstCount = 1
+  session.skillCharge = 8;
   session.spawnTimerMs = 100;
 
+  // Deferred release via spawnNextBubble consumes 1 target (8 -> 0) and spawns 1 skill
   session.advanceTime(100);
   const spawnedSkill = session.slots.find((s) => s.active && BOARD_SKILL_IDS.includes(s.kind));
   assert.ok(spawnedSkill, 'expected guaranteed skill bubble spawn');
-  assert.equal(spawnedSkill.durationMs, MIN_SKILL_LIFETIME_MS);
-  // Pity is NOT cleared on spawn
-  assert.equal(session.comboSinceSkill, SKILL_COMBO_GUARANTEE);
+  assert.equal(spawnedSkill.durationMs, getWaveConfig(1).bubbleLifetimeMs);
+  assert.equal(session.skillCharge, 0);
 
-  // While a skill is active on board, neither pity nor random roll spawns a second skill
+  // While at maxActiveSkills (1 on wave 1), neither full charge nor random roll spawns a second skill
+  session.skillCharge = 8;
   session.spawnNextBubble(false, false, false, false);
   const activeSkills = session.slots.filter((s) => s.active && BOARD_SKILL_IDS.includes(s.kind));
   assert.equal(activeSkills.length, 1);
-  // Remove the non-skill bubble spawned above so only the skill slot expires below
-  for (const s of session.slots) {
-    if (s.active && s.index !== spawnedSkill.index) {
-      s.active = false;
-      s.kind = 'empty';
-    }
-  }
+  assert.equal(session.skillCharge, 8); // stays full & ready until slot opens
 
-  // Natural expiry of untouched skill refunds pity to SKILL_EXPIRE_PITY_REFUND (4)
+  // Wave 20: min skill lifetime is 1400ms, baseSkillBurstCount = 2, overflow capped at target - 1 (3)
+  clearAllSlots(session);
+  session.wave = 20; // target = 4, maxActiveSkills = 3, baseSkillBurstCount = 2, bubbleLifetimeMs = 1250
+  session.skillCharge = 8;
+  session.spawnTimerMs = 100;
+  session.advanceTime(100);
+  const w20Skills = session.slots.filter((s) => s.active && BOARD_SKILL_IDS.includes(s.kind));
+  assert.equal(w20Skills.length, 2);
+  for (const s of w20Skills) {
+    assert.equal(s.durationMs, MIN_SKILL_LIFETIME_MS);
+  }
+  assert.equal(session.skillCharge, 3); // 8 - 4 = 4, clamped to target - 1 = 3
+
+  // Natural expiry when charge < floor(target / 2) refunds +SKILL_EXPIRE_CHARGE_REFUND (capped at target - 1)
+  clearAllSlots(session);
+  session.wave = 20; // target = 4, half = 2
+  session.skillCharge = 1;
+  setSlot(session, 4, { kind: 'skill-freeze', elapsedMs: 0, durationMs: MIN_SKILL_LIFETIME_MS });
   session.spawnTimerMs = 10000;
   session.advanceTime(MIN_SKILL_LIFETIME_MS);
-  assert.equal(session.slots[spawnedSkill.index].active, false);
-  assert.equal(session.comboSinceSkill, SKILL_EXPIRE_PITY_REFUND);
+  assert.equal(session.slots[4].active, false);
+  assert.equal(session.skillCharge, 3); // min(3, 1 + 2)
 
-  // Clicking a skill resets comboSinceSkill to 0
-  session.comboSinceSkill = SKILL_COMBO_GUARANTEE;
+  // Clicking a skill preserves skillCharge (charge is consumed on burst spawn, not click)
+  session.skillCharge = 3;
   setSlot(session, 3, { kind: 'skill-freeze' });
   session.select(3);
-  assert.equal(session.comboSinceSkill, 0);
+  assert.equal(session.skillCharge, 3);
+  assert.equal(SKILL_COMBO_GUARANTEE, 8);
+  assert.equal(SKILL_EXPIRE_PITY_REFUND, 4);
 });
 
 test('第 2 波起每 5 次刷泡触发空间阵型并放宽下一次冷却', () => {
@@ -1206,175 +1277,68 @@ test('超时必然判定未达标扣心直至 gameover (quota)', () => {
   assert.equal(end.snapshot.gameOverReason, 'quota');
 });
 
-test('resolveSkillPanelState 覆盖隐藏、静默横幅、单/多技能叠加、升格与瞬发穿插', () => {
+test('resolveSkillPanelState 覆盖隐藏、无活跃隐藏、单/多计时胶囊排序与回退优先级', () => {
   const noBuffs = { freezeMs: 0, magnetMs: 0, rushMs: 0, cannonMs: 0 };
 
-  // (a) Hidden when !canShow or while showHint is true with no active skills
+  // (a) Hidden when !canShow or no active timed buffs
   assert.deepEqual(resolveSkillPanelState({
     canShow: false,
-    showHint: false,
-    activeBuffs: { freezeMs: 2000, magnetMs: 0, rushMs: 0 },
+    activeBuffs: { freezeMs: 2000, magnetMs: 0, rushMs: 0, cannonMs: 0 },
   }), {
     visible: false,
-    mode: 'hidden',
-    stackCount: 0,
-    primary: null,
-    secondary: [],
+    pills: [],
   });
 
   assert.deepEqual(resolveSkillPanelState({
     canShow: true,
-    showHint: true,
     activeBuffs: noBuffs,
   }), {
     visible: false,
-    mode: 'hidden',
-    stackCount: 0,
-    primary: null,
-    secondary: [],
+    pills: [],
   });
 
-  // (b) Idle banner after first hit on standard & themed waves
-  const idleStd = resolveSkillPanelState({
+  // (b) Single timed skill returns 1 compact pill with rounded-up sec
+  assert.deepEqual(resolveSkillPanelState({
     canShow: true,
-    showHint: false,
-    activeBuffs: noBuffs,
-    waveTheme: 'standard',
-  });
-  assert.equal(idleStd.visible, true);
-  assert.equal(idleStd.mode, 'idle');
-  assert.equal(idleStd.stackCount, 0);
-  assert.deepEqual(idleStd.primary, {
-    id: 'idle',
-    title: '绝招提示',
-    description: '8 连击保底刷奇物 · 击破续时叠加',
-    badge: '',
-    icon: '',
-  });
-  assert.deepEqual(idleStd.secondary, []);
-
-  const idleArmor = resolveSkillPanelState({
-    canShow: true,
-    showHint: false,
-    activeBuffs: noBuffs,
-    waveTheme: 'armor-rush',
-  });
-  assert.equal(idleArmor.mode, 'idle');
-  assert.equal(idleArmor.primary.title, '铁盔突袭');
-  assert.equal(idleArmor.primary.description, '破盔涨连击，8 连击保底刷奇物');
-
-  const idleGold = resolveSkillPanelState({
-    canShow: true,
-    showHint: false,
-    activeBuffs: noBuffs,
-    waveTheme: 'gold-blitz',
-  });
-  assert.equal(idleGold.mode, 'idle');
-  assert.equal(idleGold.primary.title, '金星狂欢');
-  assert.equal(idleGold.primary.description, '金星概率大增，速通冲高分');
-
-  // (c) Single timed skill shows full title / description / rounded-up sec badge
-  const singleTimed = resolveSkillPanelState({
-    canShow: true,
-    showHint: true, // active skill overrides hint suppression
-    activeBuffs: { freezeMs: 2100, magnetMs: 0, rushMs: 0 },
+    activeBuffs: { freezeMs: 2100, magnetMs: 0, rushMs: 0, cannonMs: 0 },
     triggerOrder: ['skill-freeze'],
+  }), {
+    visible: true,
+    pills: [
+      {
+        id: 'skill-freeze',
+        shortLabel: BOARD_SKILLS['skill-freeze'].shortLabel,
+        sec: 3,
+        icon: BOARD_SKILLS['skill-freeze'].icon,
+      },
+    ],
   });
-  assert.equal(singleTimed.visible, true);
-  assert.equal(singleTimed.mode, 'timed');
-  assert.equal(singleTimed.stackCount, 1);
-  assert.deepEqual(singleTimed.primary, {
-    id: 'skill-freeze',
-    title: BOARD_SKILLS['skill-freeze'].name,
-    description: BOARD_SKILLS['skill-freeze'].description,
-    badge: '3s',
-    icon: BOARD_SKILLS['skill-freeze'].icon,
-  });
-  assert.deepEqual(singleTimed.secondary, []);
 
-  // (d) 2 and 3 stacked timed skills keep newest in primary, rest in secondary
-  const twoStacked = resolveSkillPanelState({
+  // (c) Multiple stacked timed skills respect triggerOrder
+  const stacked = resolveSkillPanelState({
     canShow: true,
-    showHint: false,
-    activeBuffs: { freezeMs: 1800, magnetMs: 3900, rushMs: 0 },
-    triggerOrder: ['skill-magnet', 'skill-freeze'],
+    activeBuffs: { freezeMs: 1200, magnetMs: 2400, rushMs: 3500, cannonMs: 0 },
+    triggerOrder: ['skill-freeze', 'skill-rush', 'skill-magnet'],
   });
-  assert.equal(twoStacked.mode, 'timed');
-  assert.equal(twoStacked.stackCount, 2);
-  assert.equal(twoStacked.primary.id, 'skill-magnet');
-  assert.equal(twoStacked.primary.badge, '4s');
-  assert.deepEqual(twoStacked.secondary, [
-    {
-      id: 'skill-freeze',
-      shortLabel: BOARD_SKILLS['skill-freeze'].shortLabel,
-      sec: 2,
-      icon: BOARD_SKILLS['skill-freeze'].icon,
-    },
+  assert.equal(stacked.visible, true);
+  assert.deepEqual(stacked.pills.map((p) => [p.id, p.sec]), [
+    ['skill-freeze', 2],
+    ['skill-rush', 4],
+    ['skill-magnet', 3],
   ]);
 
-  const threeStacked = resolveSkillPanelState({
-    canShow: true,
-    showHint: false,
-    activeBuffs: { freezeMs: 1200, magnetMs: 2400, rushMs: 3500 },
-    triggerOrder: ['skill-freeze', 'skill-rush', 'skill-magnet'],
-  });
-  assert.equal(threeStacked.stackCount, 3);
-  assert.equal(threeStacked.primary.id, 'skill-freeze');
-  assert.deepEqual(threeStacked.secondary.map((s) => s.id), ['skill-rush', 'skill-magnet']);
-
-  // Fallback priority order when triggerOrder is omitted: rush > cannon > magnet > freeze
+  // (d) Fallback priority order when triggerOrder is omitted: rush > cannon > magnet > freeze
   const fallbackOrder = resolveSkillPanelState({
     canShow: true,
-    showHint: false,
     activeBuffs: { freezeMs: 1200, magnetMs: 2400, rushMs: 3500, cannonMs: 2800 },
   });
-  assert.equal(fallbackOrder.primary.id, 'skill-rush');
-  assert.deepEqual(fallbackOrder.secondary.map((s) => s.id), ['skill-cannon', 'skill-magnet', 'skill-freeze']);
-
-  // (e) When primary timed skill expires, next secondary promotes to primary
-  const promoted = resolveSkillPanelState({
-    canShow: true,
-    showHint: false,
-    activeBuffs: { freezeMs: 0, magnetMs: 2400, rushMs: 3500 },
-    triggerOrder: ['skill-freeze', 'skill-rush', 'skill-magnet'],
-  });
-  assert.equal(promoted.stackCount, 2);
-  assert.equal(promoted.primary.id, 'skill-rush');
-  assert.equal(promoted.primary.description, BOARD_SKILLS['skill-rush'].description);
-  assert.deepEqual(promoted.secondary.map((s) => s.id), ['skill-magnet']);
-
-  // (f) Instant skill during active timed buffs takes primary, all timed stay in secondary, then reverts
-  const instantHighlight = {
-    id: 'skill-vortex',
-    title: '旋涡泡',
-    description: '清场刺泡，本次吞噬 4 颗好泡',
-    badge: '瞬发',
-    icon: 'item-vortex',
-  };
-  const withInstant = resolveSkillPanelState({
-    canShow: true,
-    showHint: false,
-    activeBuffs: { freezeMs: 1500, magnetMs: 3000, rushMs: 0 },
-    triggerOrder: ['skill-magnet', 'skill-freeze'],
-    instantHighlight,
-  });
-  assert.equal(withInstant.visible, true);
-  assert.equal(withInstant.mode, 'instant');
-  assert.equal(withInstant.stackCount, 3);
-  assert.deepEqual(withInstant.primary, instantHighlight);
-  assert.deepEqual(withInstant.secondary.map((s) => s.id), ['skill-magnet', 'skill-freeze']);
-
-  const reverted = resolveSkillPanelState({
-    canShow: true,
-    showHint: false,
-    activeBuffs: { freezeMs: 1500, magnetMs: 3000, rushMs: 0 },
-    triggerOrder: ['skill-magnet', 'skill-freeze'],
-    instantHighlight: null,
-  });
-  assert.equal(reverted.mode, 'timed');
-  assert.equal(reverted.stackCount, 2);
-  assert.equal(reverted.primary.id, 'skill-magnet');
-  assert.deepEqual(reverted.secondary.map((s) => s.id), ['skill-freeze']);
+  assert.equal(fallbackOrder.visible, true);
+  assert.deepEqual(fallbackOrder.pills.map((p) => p.id), [
+    'skill-rush',
+    'skill-cannon',
+    'skill-magnet',
+    'skill-freeze',
+  ]);
 });
 
 test('主题波末尾冲刺刷泡概率不溢出 >= 1.0：普通泡保底可刷且不挤占装甲泡概率', () => {
@@ -1473,6 +1437,7 @@ test('炸弹导演约束：同屏上限、防连刷、无好羊不刷雷、刚�
     assert.equal(activeThornsAfterFirst.length, 1);
 
     // Even if that thorn is cleared immediately, cooldown prevents back-to-back thorn spawn
+    activeThornsAfterFirst[0].elapsedMs = THORN_ARMING_MS;
     session.select(activeThornsAfterFirst[0].index);
     step = 0;
     session.spawnNextBubble(false, false, false);
@@ -1513,6 +1478,7 @@ test('炸弹导演约束：同屏上限、防连刷、无好羊不刷雷、刚�
     assert.equal(session.slots[23].kind, 'thorn', 'thorn must avoid cooled-down holes and pick the safe one');
 
     // 3b. When every empty hole is in safe cooldown, thorn roll falls back to plain bubble
+    session.slots[23].elapsedMs = THORN_ARMING_MS;
     session.select(23);
     session.thornCooldownSpawns = 0;
     session.slotThornSafeCooldowns.fill(THORN_SAFE_COOLDOWN_MS);
@@ -1866,9 +1832,10 @@ test('黄金号角期间 8 连击保底刷非 blocksThorns 奇物、仍不刷炸
   }
   assert.ok(sawGuard, 'injured Rush pity should include skill-guard');
 
-  // 3. Below pity threshold (or when a skill is already on board), Rush spawns only golden/bubble
+  // 3. Below charge target (or when board is at maxActiveSkills), Rush spawns only golden/bubble
+  const w5Config = getWaveConfig(5);
   clearAllSlots(session);
-  session.comboSinceSkill = SKILL_COMBO_GUARANTEE - 1;
+  session.skillCharge = w5Config.skillChargeTarget - 1;
   for (let i = 0; i < 100; i += 1) {
     clearAllSlots(session);
     session.spawnCount = 5; // would trigger pattern outside Rush
@@ -1878,10 +1845,11 @@ test('黄金号角期间 8 连击保底刷非 blocksThorns 奇物、仍不刷炸
     assert.ok(active[0].kind === 'bubble' || active[0].kind === 'golden');
   }
   clearAllSlots(session);
-  session.comboSinceSkill = SKILL_COMBO_GUARANTEE;
+  session.skillCharge = w5Config.skillChargeTarget;
   setSlot(session, 0, { kind: 'skill-cannon' });
+  setSlot(session, 1, { kind: 'skill-magnet' }); // wave 5 maxActiveSkills = 2
   session.spawnNextBubble();
-  const nonOrigin = session.slots.filter((s) => s.active && s.index !== 0);
+  const nonOrigin = session.slots.filter((s) => s.active && s.index !== 0 && s.index !== 1);
   assert.equal(nonOrigin.length, 1);
   assert.ok(nonOrigin[0].kind === 'bubble' || nonOrigin[0].kind === 'golden');
 });
@@ -2102,4 +2070,341 @@ test('P0-3: triggerSkill 清空盘面可点目标且处于进攻 Buff 时立即�
   session.select(3);
   assert.equal(session.hasTappableTarget(), false);
   assert.equal(session.spawnTimerMs, OFFENSIVE_EMPTY_REFILL_MS);
+});
+
+test('炸弹羊 200ms 探头未武装期不扣血不耗盾不断连，满 200ms 后正常致命', () => {
+  assert.equal(THORN_ARMING_MS, 200);
+  const session = new GameSession(() => 0);
+  session.start();
+  clearAllSlots(session);
+  session.combo = 5;
+  session.shields = 1;
+  setSlot(session, 7, { kind: 'thorn', elapsedMs: 120, durationMs: 1850 });
+
+  const early = session.select(7);
+  assert.equal(early.effect, 'none');
+  assert.equal(early.snapshot.hearts, MAX_HEARTS);
+  assert.equal(early.snapshot.shields, 1);
+  assert.equal(early.snapshot.combo, 5);
+  assert.equal(session.slots[7].active, true);
+
+  session.advanceTime(80);
+  const armed = session.select(7);
+  assert.equal(armed.effect, 'shield-block');
+  assert.equal(armed.snapshot.shields, 0);
+});
+
+test('过波后 500ms 无雷安全过渡（WAVE_TRANSITION_SAFE_MS），结束后恢复正常刷雷', () => {
+  assert.equal(WAVE_TRANSITION_SAFE_MS, 500);
+  const cfg2 = getWaveConfig(2);
+  const thornRoll = cfg2.skillChance + 0.01;
+  const session = new GameSession(() => thornRoll);
+  session.start();
+  clearAllSlots(session);
+  session.wavePopped = getWaveConfig(1).targetPops - 1;
+  setSlot(session, 0, { kind: 'bubble' });
+  setSlot(session, 1, { kind: 'bubble' });
+  session.select(0);
+  assert.equal(session.wave, 2);
+  assert.equal(session.waveSafeMs, WAVE_TRANSITION_SAFE_MS);
+
+  // During 500ms transition, forced thorn roll routes to bubble instead of thorn
+  session.spawnCount = 1;
+  session.spawnNextBubble(false, false, false);
+  assert.equal(session.slots.some((s) => s.active && s.kind === 'thorn'), false);
+
+  // After 500ms elapses, thorn spawns resume normally
+  session.advanceTime(WAVE_TRANSITION_SAFE_MS);
+  assert.equal(session.waveSafeMs, 0);
+  session.spawnCount = 1;
+  session.spawnNextBubble(false, false, false);
+  assert.equal(session.slots.some((s) => s.active && s.kind === 'thorn'), true);
+});
+
+test('resolveGameOverGap 与 resolveSkillPanelState 奇物充能文案准确', () => {
+  const quotaGap = resolveGameOverGap({
+    gameOverReason: 'quota',
+    wave: 5,
+    wavePopped: 22,
+    waveTarget: 24,
+    score: 5200,
+    bestScore: 9000,
+  });
+  assert.equal(quotaGap.tone, 'quota');
+  assert.equal(quotaGap.label, '第 5 波 22/24 · 只差 2 只过波');
+  assert.ok(quotaGap.ratio > 0.9 && quotaGap.ratio < 1);
+
+  const bestGap = resolveGameOverGap({
+    gameOverReason: 'thorn',
+    score: 9400,
+    bestScore: 10000,
+    isNewBest: false,
+    rank: getRankForScore(9400),
+  });
+  assert.equal(bestGap.tone, 'best');
+  assert.equal(bestGap.label, '距历史最佳还差 600 分（已达 94%）');
+
+  const rankGap = resolveGameOverGap({
+    gameOverReason: 'thorn',
+    score: 11500,
+    bestScore: 11500,
+    isNewBest: true,
+    rank: getRankForScore(11500),
+  });
+  assert.equal(rankGap.tone, 'rank');
+  assert.equal(rankGap.label, '新纪录！距「黄金名角」还差 500 分');
+
+  const kingGap = resolveGameOverGap({
+    gameOverReason: 'thorn',
+    score: 65000,
+    bestScore: 65000,
+    isNewBest: true,
+    rank: getRankForScore(65000),
+  });
+  assert.equal(kingGap.tone, 'king');
+  assert.equal(kingGap.ratio, 1);
+
+  const meterIdle = resolveChargeMeterState({
+    phase: 'idle',
+    skillCharge: 0,
+    skillChargeTarget: 8,
+    nextSkillBurstCount: 1,
+  });
+  assert.equal(meterIdle.visible, false);
+
+  const meterMid = resolveChargeMeterState({
+    phase: 'playing',
+    skillCharge: 4,
+    skillChargeTarget: 6,
+    nextSkillBurstCount: 2,
+  });
+  assert.deepEqual(meterMid, {
+    visible: true,
+    charge: 4,
+    target: 6,
+    ratio: 4 / 6,
+    ready: false,
+    label: '4/6',
+    burstCount: 2,
+    burstTag: '×2 齐发',
+  });
+
+  const meterReady = resolveChargeMeterState({
+    phase: 'playing',
+    skillCharge: 4,
+    skillChargeTarget: 4,
+    nextSkillBurstCount: 3,
+  });
+  assert.equal(meterReady.ready, true);
+  assert.equal(meterReady.ratio, 1);
+  assert.equal(meterReady.label, '满蓄待发');
+  assert.equal(meterReady.burstTag, '×3 齐发');
+});
+
+test('动作加权蓄能：普通+1、极速+2、金毛+2、极速金毛+3、冲刺额外+1，AOE与点奇物不加蓄能', () => {
+  assert.equal(SKILL_CHARGE_BASE, 1);
+  assert.equal(SKILL_CHARGE_QUICK_BONUS, 1);
+  assert.equal(SKILL_CHARGE_GOLDEN_BONUS, 1);
+  assert.equal(SKILL_CHARGE_SPRINT_BONUS, 1);
+
+  const session = new GameSession(() => 0);
+  session.start();
+  clearAllSlots(session);
+  session.wave = 1; // target = 8
+  session.waveRemainingMs = 12000;
+
+  assert.equal(session.computeSkillChargeGain({ quickPop: false, wasGolden: false }), 1);
+  assert.equal(session.computeSkillChargeGain({ quickPop: true, wasGolden: false }), 2);
+  assert.equal(session.computeSkillChargeGain({ quickPop: false, wasGolden: true }), 2);
+  assert.equal(session.computeSkillChargeGain({ quickPop: true, wasGolden: true }), 3);
+
+  session.waveRemainingMs = FINAL_SPRINT_MS;
+  assert.equal(session.computeSkillChargeGain({ quickPop: false, wasGolden: false }), 2);
+  assert.equal(session.computeSkillChargeGain({ quickPop: true, wasGolden: true }), 4);
+
+  // Manual normal golden during sprint adds +3 (1 base + 1 golden + 1 sprint)
+  setSlot(session, 0, { kind: 'golden', elapsedMs: QUICK_POP_WINDOW_MS + 100 });
+  session.select(0);
+  assert.equal(session.skillCharge, 3);
+
+  // Clicking a skill adds 0 and preserves existing charge
+  setSlot(session, 1, { kind: 'skill-vortex', elapsedMs: 100 });
+  setSlot(session, 2, { kind: 'bubble', elapsedMs: 100 });
+  setSlot(session, 3, { kind: 'golden', elapsedMs: 100 });
+  session.select(1);
+  assert.equal(session.skillCharge, 3);
+
+  // Cannon cross + magnet chain auto-pops add 0 extra charge beyond the manual hit (+2 normal sprint)
+  clearAllSlots(session);
+  session.activeBuffs.cannonMs = 4000;
+  session.activeBuffs.magnetMs = 4000;
+  setSlot(session, 0, { kind: 'bubble', elapsedMs: QUICK_POP_WINDOW_MS + 100 }); // +2 (base + sprint)
+  setSlot(session, 1, { kind: 'golden', elapsedMs: 100 }); // cross pop -> 0 charge
+  setSlot(session, 23, { kind: 'golden', elapsedMs: 100 }); // magnet chain -> 0 charge
+  session.select(0);
+  assert.equal(session.skillCharge, 5);
+});
+
+test('满蓄当击多奇物齐发、动态齐发档位、同屏种类去重、溢出封顶与满位待发', () => {
+  const session = new GameSession(createSeededRandom(777));
+  session.start();
+  clearAllSlots(session);
+
+  // Verify getEffectiveSkillBurstCount across wave tiers & states
+  session.wave = 4;
+  session.waveRemainingMs = 12000;
+  session.combo = 50;
+  assert.equal(session.getEffectiveSkillBurstCount(), 1);
+
+  session.wave = 5;
+  session.combo = 10;
+  assert.equal(session.getEffectiveSkillBurstCount(), 1);
+  session.combo = 25;
+  assert.equal(session.getEffectiveSkillBurstCount(), 2);
+  session.combo = 0;
+  session.waveRemainingMs = FINAL_SPRINT_MS;
+  assert.equal(session.getEffectiveSkillBurstCount(), 2);
+  session.wave = 6; // gold-blitz
+  session.waveRemainingMs = 12000;
+  assert.equal(session.getEffectiveSkillBurstCount(), 2);
+
+  session.wave = 8;
+  session.combo = 25;
+  assert.equal(session.getEffectiveSkillBurstCount(), 2);
+  session.combo = 50;
+  assert.equal(session.getEffectiveSkillBurstCount(), 3);
+  session.combo = 0;
+  session.waveRemainingMs = FINAL_SPRINT_MS;
+  assert.equal(session.getEffectiveSkillBurstCount(), 3);
+
+  session.wave = 11;
+  session.waveRemainingMs = 12000;
+  session.combo = 10;
+  assert.equal(session.getEffectiveSkillBurstCount(), 2);
+  session.combo = 25;
+  assert.equal(session.getEffectiveSkillBurstCount(), 3);
+
+  // Immediate 3-prop burst on wave 11 with combo >= 25: spawns 3 distinct skills, avoids origin, caps overflow
+  clearAllSlots(session);
+  session.wave = 11; // target = 4, maxActiveSkills = 3
+  session.combo = 25;
+  session.waveRemainingMs = FINAL_SPRINT_MS; // quick golden sprint -> +4 charge
+  session.skillCharge = 3; // 3 + 4 = 7 -> burst consumes 4 -> overflow 3 (clamped to target - 1 = 3)
+  setSlot(session, 5, { kind: 'golden', elapsedMs: 100 });
+  const burstRes = session.select(5);
+  assert.equal(burstRes.effect, 'quick-pop');
+  assert.equal(burstRes.snapshot.lastSkillBurst?.count, 3);
+  assert.equal(burstRes.snapshot.lastSkillBurst?.indices.length, 3);
+  assert.equal(burstRes.snapshot.lastSkillBurst.indices.includes(5), false);
+  const spawnedKinds = burstRes.snapshot.lastSkillBurst.indices.map((i) => burstRes.snapshot.slots[i].kind);
+  assert.equal(new Set(spawnedKinds).size, 3, 'burst skills should deduplicate species on board');
+  assert.equal(burstRes.snapshot.skillCharge, 3); // 7 - 4 = 3 <= target - 1 (3)
+
+  // Board already at maxActiveSkills (3): hitting another target clamps skillCharge at target (4) & defers burst
+  setSlot(session, 6, { kind: 'bubble', elapsedMs: 100 }); // 3 + 3 = 6 >= 4, but 0 skill slots available
+  const deferred = session.select(6);
+  assert.equal(deferred.snapshot.lastSkillBurst, null);
+  assert.equal(deferred.snapshot.skillCharge, 4); // stays full & ready
+
+  // Clicking one active skill opens 1 slot while preserving full charge (4); next spawnNextBubble releases 1 skill
+  const firstSkillIdx = burstRes.snapshot.lastSkillBurst.indices[0];
+  session.select(firstSkillIdx);
+  assert.equal(session.skillCharge, 4);
+  const remainingSkillKinds = new Set(
+    session.slots.filter((s) => s.active && BOARD_SKILL_IDS.includes(s.kind)).map((s) => s.kind),
+  );
+  assert.equal(remainingSkillKinds.size, 2);
+  session.spawnNextBubble();
+  const afterReleaseSkills = session.slots.filter((s) => s.active && BOARD_SKILL_IDS.includes(s.kind));
+  assert.equal(afterReleaseSkills.length, 3);
+  assert.equal(new Set(afterReleaseSkills.map((s) => s.kind)).size, 3);
+  assert.equal(session.skillCharge, 0);
+});
+
+test('蓄能惩罚与保护：空洞折半、炸弹/超时清零、点奇物保留、闲置断连保留', () => {
+  const session = new GameSession(() => 0);
+  session.start();
+  clearAllSlots(session);
+  session.wave = 1; // target = 8
+
+  // empty-miss halves charge
+  session.skillCharge = 7;
+  session.combo = 5;
+  const miss1 = session.select(0);
+  assert.equal(miss1.effect, 'empty-miss');
+  assert.equal(miss1.snapshot.combo, 0);
+  assert.equal(miss1.snapshot.skillCharge, 3);
+
+  session.advanceTime(MISTAKE_DEBOUNCE_MS);
+  const miss2 = session.select(0);
+  assert.equal(miss2.snapshot.skillCharge, 1);
+
+  // hurt zeroes charge
+  session.skillCharge = 6;
+  setSlot(session, 2, { kind: 'thorn', elapsedMs: THORN_ARMING_MS });
+  const hurt = session.select(2);
+  assert.equal(hurt.effect, 'hurt');
+  assert.equal(hurt.snapshot.skillCharge, 0);
+
+  // quota-miss zeroes charge
+  session.skillCharge = 5;
+  const quota = session.advanceTime(WAVE_DURATION_MS);
+  assert.equal(quota.effect, 'quota-miss');
+  assert.equal(quota.snapshot.skillCharge, 0);
+});
+
+test('回归：拥挤盘面不饿死满蓄奇物、过波点奇物钳制溢出蓄能、零进度结算缺口比为 0', () => {
+  // 1) activeCount >= maxConcurrent (with empty slots still available) must still release deferred full-charge burst
+  const crowded = new GameSession(() => 0);
+  crowded.start();
+  clearAllSlots(crowded);
+  crowded.wave = 1; // maxConcurrent = 6, skillChargeTarget = 8, maxActiveSkills = 1
+  for (let i = 0; i < 6; i += 1) {
+    setSlot(crowded, i, { kind: 'bubble' });
+  }
+  crowded.skillCharge = 8;
+  crowded.spawnTimerMs = 100;
+  const burstUpdate = crowded.advanceTime(100);
+  assert.equal(burstUpdate.snapshot.lastSkillBurst?.count, 1);
+  assert.equal(burstUpdate.snapshot.skillCharge, 0);
+  assert.equal(
+    burstUpdate.snapshot.slots.filter((s) => s.active && BOARD_SKILL_IDS.includes(s.kind)).length,
+    1,
+  );
+
+  // 2) triggerSkill clearing wave 2 -> wave 3 clamps skillCharge from 8 down to wave 3 target (7)
+  const waveClear = new GameSession(() => 0);
+  waveClear.start();
+  clearAllSlots(waveClear);
+  waveClear.wave = 2; // target = 8
+  waveClear.wavePopped = getWaveConfig(2).targetPops - 1;
+  waveClear.skillCharge = 8;
+  setSlot(waveClear, 5, { kind: 'skill-freeze' });
+  const cleared = waveClear.select(5);
+  assert.equal(cleared.snapshot.wave, 3);
+  assert.equal(cleared.snapshot.skillChargeTarget, 7);
+  assert.equal(cleared.snapshot.skillCharge, 7);
+
+  // 3) resolveGameOverGap returns ratio 0 (not misleading 0.04) when progress is 0
+  const zeroQuota = resolveGameOverGap({
+    gameOverReason: 'quota',
+    wave: 1,
+    wavePopped: 0,
+    waveTarget: 12,
+    score: 0,
+    bestScore: 0,
+  });
+  assert.equal(zeroQuota.tone, 'quota');
+  assert.equal(zeroQuota.ratio, 0);
+
+  const zeroRank = resolveGameOverGap({
+    gameOverReason: 'thorn',
+    wave: 1,
+    score: 0,
+    bestScore: 0,
+    isNewBest: false,
+    rank: getRankForScore(0),
+  });
+  assert.equal(zeroRank.tone, 'rank');
+  assert.equal(zeroRank.ratio, 0);
 });

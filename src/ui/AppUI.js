@@ -1,4 +1,8 @@
-import { MAX_HEARTS, WAVE_DURATION_MS } from '../game/core/GameSession.js';
+import {
+  MAX_HEARTS,
+  RANKS,
+  WAVE_DURATION_MS,
+} from '../game/core/GameSession.js';
 import {
   BOARD_SKILLS,
   TIMED_BUFF_FALLBACK_ORDER,
@@ -20,6 +24,221 @@ const POP_EFFECTS = new Set([
 ]);
 const TOAST_DURATION_MS = 1200;
 const COMBO_PUNCH_DURATION_MS = 250;
+const CHARGE_SURGE_DURATION_MS = 400;
+const CHARGE_FX_WIDTH = 360;
+const CHARGE_FX_HEIGHT = 120;
+const CHARGE_FX_TRACK_LEFT = 36;
+const CHARGE_FX_BAR_Y = 73;
+const CHARGE_FX_MAX_PARTICLES = 44;
+const CHARGE_FX_COLORS = Object.freeze(['#fff7e0', '#ffd166', '#f4c048', '#ff8a24']);
+
+function resolveChargeTrackRight(ready, hasBurstTag) {
+  if (ready) return hasBurstTag ? 192 : 246;
+  return hasBurstTag ? 220 : 278;
+}
+
+class ChargeBarParticles {
+  constructor(canvas) {
+    this.canvas = canvas;
+    this.ctx = typeof canvas?.getContext === 'function' ? canvas.getContext('2d') : null;
+    this.particles = [];
+    this.rafId = null;
+    this.lastTime = 0;
+    this.ambientRatio = 0;
+    this.ambientReady = false;
+    this.ambientCooldownMs = 0;
+    this.trackRight = 278;
+    this.active = false;
+  }
+
+  setState(visible, ratio, ready, hasBurstTag = false, reducedMotion = false) {
+    this.trackRight = resolveChargeTrackRight(Boolean(ready), Boolean(hasBurstTag));
+    this.active = Boolean(visible) && !reducedMotion;
+    this.ambientRatio = this.active ? Math.max(0, Math.min(1, ratio)) : 0;
+    this.ambientReady = this.active && Boolean(ready);
+    if (!this.active) {
+      this.clear();
+      return;
+    }
+    if (this.ambientRatio > 0 || this.particles.length > 0) {
+      this.ensureLoop();
+    }
+  }
+
+  emitHit(ratio, delta = 1) {
+    if (!this.active || !this.ctx) return;
+    const clamped = Math.max(0.05, Math.min(1, ratio));
+    const tipX = CHARGE_FX_TRACK_LEFT + (this.trackRight - CHARGE_FX_TRACK_LEFT) * clamped;
+    const count = Math.min(14, 5 + Math.max(1, delta) * 3);
+    for (let i = 0; i < count; i += 1) {
+      const isStar = i < Math.max(2, delta + 1);
+      const angle = -Math.PI * 0.5 + (Math.random() - 0.35) * 1.45;
+      const speed = isStar ? 55 + Math.random() * 75 : 35 + Math.random() * 65;
+      this.spawn({
+        x: tipX + (Math.random() - 0.5) * 14,
+        y: CHARGE_FX_BAR_Y + (Math.random() - 0.5) * 12,
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed - 18,
+        gravity: isStar ? 115 : 85,
+        size: isStar ? 4.8 + Math.random() * 3.4 : 2.1 + Math.random() * 2.1,
+        lifeMs: 0,
+        maxLifeMs: isStar ? 440 + Math.random() * 220 : 320 + Math.random() * 200,
+        star: isStar,
+        rot: Math.random() * Math.PI,
+        vRot: (Math.random() - 0.5) * 6,
+        color: CHARGE_FX_COLORS[i % CHARGE_FX_COLORS.length],
+      });
+    }
+    this.ensureLoop();
+  }
+
+  emitBurst() {
+    if (!this.active || !this.ctx) return;
+    const span = this.trackRight - CHARGE_FX_TRACK_LEFT;
+    for (let i = 0; i < 22; i += 1) {
+      const isStar = i % 2 === 0;
+      const px = CHARGE_FX_TRACK_LEFT + span * ((i + Math.random() * 0.6) / 22);
+      this.spawn({
+        x: px,
+        y: CHARGE_FX_BAR_Y + (Math.random() - 0.5) * 14,
+        vx: (Math.random() - 0.5) * 70,
+        vy: -(75 + Math.random() * 95),
+        gravity: 130,
+        size: isStar ? 5.6 + Math.random() * 3.6 : 2.4 + Math.random() * 2.2,
+        lifeMs: 0,
+        maxLifeMs: 500 + Math.random() * 260,
+        star: isStar,
+        rot: Math.random() * Math.PI,
+        vRot: (Math.random() - 0.5) * 7,
+        color: CHARGE_FX_COLORS[i % CHARGE_FX_COLORS.length],
+      });
+    }
+    this.ensureLoop();
+  }
+
+  spawn(particle) {
+    if (this.particles.length >= CHARGE_FX_MAX_PARTICLES) {
+      this.particles.shift();
+    }
+    this.particles.push(particle);
+  }
+
+  ensureLoop() {
+    if (this.rafId !== null || !this.ctx || typeof requestAnimationFrame !== 'function') return;
+    this.lastTime = performance.now();
+    const step = (now) => {
+      const dtMs = Math.min(50, Math.max(0, now - this.lastTime));
+      this.lastTime = now;
+      this.update(dtMs);
+      this.draw();
+      if (this.particles.length > 0 || (this.active && this.ambientRatio > 0)) {
+        this.rafId = requestAnimationFrame(step);
+      } else {
+        this.rafId = null;
+      }
+    };
+    this.rafId = requestAnimationFrame(step);
+  }
+
+  update(dtMs) {
+    const dt = dtMs / 1000;
+    if (this.active && this.ambientRatio > 0) {
+      this.ambientCooldownMs -= dtMs;
+      if (this.ambientCooldownMs <= 0) {
+        this.ambientCooldownMs = this.ambientReady ? 95 : (175 - this.ambientRatio * 75);
+        const span = (this.trackRight - CHARGE_FX_TRACK_LEFT) * this.ambientRatio;
+        const nearTip = Math.random() < 0.65;
+        const px = nearTip
+          ? CHARGE_FX_TRACK_LEFT + span + (Math.random() - 0.5) * 10
+          : CHARGE_FX_TRACK_LEFT + Math.random() * Math.max(8, span);
+        const isStar = this.ambientReady || Math.random() < 0.35;
+        this.spawn({
+          x: px,
+          y: CHARGE_FX_BAR_Y + (Math.random() - 0.5) * 10,
+          vx: (Math.random() - 0.5) * 20,
+          vy: -(24 + Math.random() * 32),
+          gravity: -6,
+          size: isStar ? 3.8 + Math.random() * 2.2 : 1.7 + Math.random() * 1.4,
+          lifeMs: 0,
+          maxLifeMs: 420 + Math.random() * 240,
+          star: isStar,
+          rot: Math.random() * Math.PI,
+          vRot: (Math.random() - 0.5) * 3.5,
+          color: CHARGE_FX_COLORS[Math.floor(Math.random() * CHARGE_FX_COLORS.length)],
+        });
+      }
+    }
+
+    let write = 0;
+    for (let i = 0; i < this.particles.length; i += 1) {
+      const p = this.particles[i];
+      p.lifeMs += dtMs;
+      if (p.lifeMs >= p.maxLifeMs) continue;
+      p.vy += p.gravity * dt;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.rot += p.vRot * dt;
+      this.particles[write] = p;
+      write += 1;
+    }
+    this.particles.length = write;
+  }
+
+  draw() {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    ctx.clearRect(0, 0, CHARGE_FX_WIDTH, CHARGE_FX_HEIGHT);
+    if (this.particles.length === 0) return;
+
+    ctx.save();
+    for (const p of this.particles) {
+      const t = p.lifeMs / p.maxLifeMs;
+      const alpha = t < 0.18 ? t / 0.18 : Math.max(0, 1 - (t - 0.18) / 0.82);
+      const scale = t < 0.2 ? 0.6 + (t / 0.2) * 0.45 : 1.05 - t * 0.38;
+      const r = p.size * scale;
+      if (r <= 0.4 || alpha <= 0.02) continue;
+
+      ctx.globalAlpha = alpha;
+      ctx.save();
+      ctx.translate(p.x, p.y);
+      ctx.rotate(p.rot);
+      ctx.beginPath();
+      if (p.star) {
+        const inner = r * 0.34;
+        for (let k = 0; k < 8; k += 1) {
+          const a = (k * Math.PI) / 4;
+          const rad = k % 2 === 0 ? r : inner;
+          const sx = Math.cos(a) * rad;
+          const sy = Math.sin(a) * rad;
+          if (k === 0) ctx.moveTo(sx, sy);
+          else ctx.lineTo(sx, sy);
+        }
+        ctx.closePath();
+      } else {
+        ctx.arc(0, 0, r, 0, Math.PI * 2);
+      }
+      ctx.fillStyle = p.color;
+      ctx.fill();
+      ctx.strokeStyle = '#1b1411';
+      ctx.lineWidth = p.star ? 1.25 : 1;
+      ctx.stroke();
+      ctx.restore();
+    }
+    ctx.globalAlpha = 1;
+    ctx.restore();
+  }
+
+  clear() {
+    if (this.rafId !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+    this.particles.length = 0;
+    this.ambientRatio = 0;
+    this.ambientReady = false;
+    this.ctx?.clearRect(0, 0, CHARGE_FX_WIDTH, CHARGE_FX_HEIGHT);
+  }
+}
 
 const SKILL_TOASTS = Object.freeze(
   Object.fromEntries(
@@ -43,23 +262,74 @@ const TIMED_BUFF_MS_KEYS = Object.freeze(
     TIMED_SKILL_IDS.map((id) => [id, BOARD_SKILLS[id].buffKey]),
   ),
 );
-const INSTANT_HIGHLIGHT_MS = 1400;
-const GUARD_DESCRIPTIONS = {
-  heal: '回复 1 颗生命心',
-  shield: '获得 1 层护盾，抵挡 1 次炸弹',
-  overflow: '满心满盾，额外金星高分',
-};
+
+function clampGapRatio(raw) {
+  if (!Number.isFinite(raw) || raw <= 0) return 0;
+  return Math.max(0.04, Math.min(0.99, raw));
+}
+
+export function resolveGameOverGap(snapshot) {
+  const reason = snapshot?.gameOverReason ?? 'quota';
+  const wave = Math.max(1, snapshot?.wave ?? 1);
+  const score = Math.max(0, Math.floor(snapshot?.score ?? 0));
+  const bestScore = Math.max(0, Math.floor(snapshot?.bestScore ?? 0));
+  const isNewBest = Boolean(snapshot?.isNewBest) && score > 0;
+
+  if (reason === 'quota') {
+    const popped = Math.max(0, Math.floor(snapshot?.wavePopped ?? 0));
+    const target = Math.max(1, Math.floor(snapshot?.waveTarget ?? 12));
+    const missing = Math.max(1, target - popped);
+    return {
+      label: `第 ${wave} 波 ${popped}/${target} · 只差 ${missing} 只过波`,
+      ratio: clampGapRatio(popped / target),
+      tone: 'quota',
+    };
+  }
+
+  let nextRank = null;
+  for (let i = RANKS.length - 1; i >= 0; i -= 1) {
+    if (RANKS[i].minScore > score) {
+      nextRank = RANKS[i];
+      break;
+    }
+  }
+
+  if (!isNewBest && bestScore > 0 && score < bestScore && score >= bestScore * 0.5) {
+    const diff = bestScore - score;
+    const pct = Math.min(99, Math.floor((score / bestScore) * 100));
+    return {
+      label: `距历史最佳还差 ${diff} 分（已达 ${pct}%）`,
+      ratio: clampGapRatio(score / bestScore),
+      tone: 'best',
+    };
+  }
+
+  if (nextRank) {
+    const currMin = Math.max(0, snapshot?.rank?.minScore ?? 0);
+    const span = Math.max(1, nextRank.minScore - currMin);
+    const diff = nextRank.minScore - score;
+    const prefix = isNewBest ? '新纪录！' : '';
+    return {
+      label: `${prefix}距「${nextRank.label}」还差 ${diff} 分`,
+      ratio: clampGapRatio((score - currMin) / span),
+      tone: 'rank',
+    };
+  }
+
+  return {
+    label: isNewBest ? '百老汇王者 · 刷新历史最佳！' : '百老汇王者 · 登顶全场',
+    ratio: 1,
+    tone: 'king',
+  };
+}
 
 export function resolveSkillPanelState({
   canShow,
-  showHint,
   activeBuffs,
   triggerOrder = [],
-  instantHighlight = null,
-  waveTheme = 'standard',
 }) {
   if (!canShow) {
-    return { visible: false, mode: 'hidden', stackCount: 0, primary: null, secondary: [] };
+    return { visible: false, pills: [] };
   }
 
   const orderRank = (id) => {
@@ -69,13 +339,13 @@ export function resolveSkillPanelState({
     return triggerOrder.length + (fallbackIdx >= 0 ? fallbackIdx : TIMED_BUFF_FALLBACK_ORDER.length);
   };
 
-  const activeTimed = [];
+  const pills = [];
   for (const id of TIMED_SKILL_IDS) {
     const ms = activeBuffs?.[TIMED_BUFF_MS_KEYS[id]] ?? 0;
     const sec = ms > 0 ? Math.ceil(ms / 1000) : 0;
     if (sec > 0) {
       const skill = BOARD_SKILLS[id];
-      activeTimed.push({
+      pills.push({
         id,
         shortLabel: skill.shortLabel,
         sec,
@@ -83,70 +353,32 @@ export function resolveSkillPanelState({
       });
     }
   }
-  activeTimed.sort((a, b) => orderRank(a.id) - orderRank(b.id));
-
-  const stackCount = activeTimed.length + (instantHighlight ? 1 : 0);
-
-  if (instantHighlight) {
-    return {
-      visible: true,
-      mode: 'instant',
-      stackCount,
-      primary: {
-        id: instantHighlight.id,
-        title: instantHighlight.title,
-        description: instantHighlight.description,
-        badge: instantHighlight.badge,
-        icon: instantHighlight.icon,
-      },
-      secondary: activeTimed,
-    };
-  }
-
-  if (activeTimed.length >= 1) {
-    const head = activeTimed[0];
-    const skill = BOARD_SKILLS[head.id];
-    return {
-      visible: true,
-      mode: 'timed',
-      stackCount,
-      primary: {
-        id: head.id,
-        title: skill.name,
-        description: skill.description ?? '',
-        badge: `${head.sec}s`,
-        icon: skill.icon,
-      },
-      secondary: activeTimed.slice(1),
-    };
-  }
-
-  if (showHint) {
-    return { visible: false, mode: 'hidden', stackCount: 0, primary: null, secondary: [] };
-  }
-
-  let title = '绝招提示';
-  let description = '8 连击保底刷奇物 · 击破续时叠加';
-  if (waveTheme === 'armor-rush') {
-    title = '铁盔突袭';
-    description = '破盔涨连击，8 连击保底刷奇物';
-  } else if (waveTheme === 'gold-blitz') {
-    title = '金星狂欢';
-    description = '金星概率大增，速通冲高分';
-  }
+  pills.sort((a, b) => orderRank(a.id) - orderRank(b.id));
 
   return {
-    visible: true,
-    mode: 'idle',
-    stackCount: 0,
-    primary: {
-      id: 'idle',
-      title,
-      description,
-      badge: '',
-      icon: '',
-    },
-    secondary: [],
+    visible: pills.length > 0,
+    pills,
+  };
+}
+
+export function resolveChargeMeterState(snapshot, canShow = true) {
+  const charge = Math.max(0, Math.floor(snapshot?.skillCharge ?? snapshot?.comboSinceSkill ?? 0));
+  const target = Math.max(1, Math.floor(snapshot?.skillChargeTarget ?? 8));
+  const burstCount = Math.max(1, Math.floor(snapshot?.nextSkillBurstCount ?? 1));
+  const visible = Boolean(canShow && snapshot?.phase === 'playing');
+  const ratio = Math.max(0, Math.min(1, charge / target));
+  const ready = charge >= target;
+  const label = ready ? '满蓄待发' : `${charge}/${target}`;
+  const burstTag = burstCount >= 2 ? `×${burstCount} 齐发` : '';
+  return {
+    visible,
+    charge,
+    target,
+    ratio,
+    ready,
+    label,
+    burstCount,
+    burstTag,
   };
 }
 
@@ -159,7 +391,6 @@ export class AppUI {
     this.loadingCompletionTimer = undefined;
     this.loadingHideTimer = undefined;
     this.resourcesReady = false;
-    this.hasHitTarget = false;
     this.lastHudVisible = null;
     this.lastWaveKey = '';
     this.lastWaveQuotaKey = '';
@@ -172,43 +403,62 @@ export class AppUI {
     this.lastScore = -1;
     this.lastBestScore = -1;
     this.lastComboKey = '';
-    this.lastShowHint = null;
+    this.lastComboTimerPaused = null;
     this.lastGameOverKey = '';
     this.wasGameOverVisible = false;
+    this.lastStartOverlayKey = '';
+    this.wasStartOverlayVisible = false;
+    this.lastChargeKey = '';
+    this.lastChargeValue = 0;
+    this.chargeSurgeTimer = undefined;
     this.buffTriggerOrder = [];
-    this.instantHighlight = null;
-    this.instantHighlightTimer = undefined;
     this.lastSkillPanelKey = '';
     this.latestSnapshot = null;
     this.comboPunchTimer = undefined;
     this.toastTimer = undefined;
     this.liveToken = 0;
     this.elements = new Map();
+    this.cachedMatchMediaFn = null;
+    this.reducedMotionQuery = null;
     this.abortController = new AbortController();
 
     this.root.parentElement?.querySelector(':scope > #loading-screen')?.remove();
     this.root.innerHTML = this.template();
     this.loadingBubbles = [...this.root.querySelectorAll('.loading-progress-bubbles i')];
     this.heartNodes = [...this.root.querySelectorAll('#hearts-display .heart-bubble')];
-    this.bindGameOverModal();
+    this.chargeFx = new ChargeBarParticles(this.root.querySelector('.charge-fx-canvas'));
+    this.bindModalOverlay('#start-overlay', '#start-button', 'idle', () => this.controller.start());
+    this.bindModalOverlay('#gameover-modal', '#restart-button', 'gameover', () => this.controller.restart());
     this.unsubscribe = this.controller.subscribe((update) => this.sync(update));
   }
 
-  bindGameOverModal() {
+  prefersReducedMotion() {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+      return false;
+    }
+    if (this.cachedMatchMediaFn !== window.matchMedia) {
+      this.cachedMatchMediaFn = window.matchMedia;
+      this.reducedMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
+    }
+    return Boolean(this.reducedMotionQuery?.matches);
+  }
+
+  bindModalOverlay(overlaySelector, buttonSelector, expectedPhase, onActivate) {
     const { signal } = this.abortController;
-    const modal = this.get('#gameover-modal');
+    const overlay = this.get(overlaySelector);
     const stopPropagation = (event) => {
       event.stopPropagation();
     };
-    modal.addEventListener('pointerdown', stopPropagation, { signal });
-    modal.addEventListener('pointermove', stopPropagation, { signal });
-    modal.addEventListener('pointerup', stopPropagation, { signal });
-    modal.addEventListener('click', stopPropagation, { signal });
+    overlay.addEventListener('pointerdown', stopPropagation, { signal });
+    overlay.addEventListener('pointermove', stopPropagation, { signal });
+    overlay.addEventListener('pointerup', stopPropagation, { signal });
+    overlay.addEventListener('click', stopPropagation, { signal });
 
-    const restartButton = this.get('#restart-button');
-    restartButton.addEventListener('click', (event) => {
+    const button = this.get(buttonSelector);
+    button.addEventListener('click', (event) => {
       event.stopPropagation();
-      this.controller.restart();
+      if (this.latestSnapshot?.phase !== expectedPhase) return;
+      onActivate();
     }, { signal });
   }
 
@@ -216,7 +466,6 @@ export class AppUI {
     const { snapshot, effect } = update;
 
     if (effect === 'start') {
-      this.hasHitTarget = false;
       this.lastWaveKey = '';
       this.lastWaveQuotaKey = '';
       this.lastTimerSec = -1;
@@ -228,18 +477,21 @@ export class AppUI {
       this.lastScore = -1;
       this.lastBestScore = -1;
       this.lastComboKey = '';
-      this.lastShowHint = null;
+      this.lastComboTimerPaused = null;
       this.lastGameOverKey = '';
+      this.lastChargeKey = '';
+      this.lastChargeValue = 0;
       this.buffTriggerOrder = [];
       this.lastSkillPanelKey = '';
       this.liveToken += 1;
-      this.clearInstantHighlight();
+      this.clearChargeSurge();
+      this.chargeFx?.clear();
       this.clearComboPunch();
       this.clearToast();
     }
 
     if (effect === 'game-over') {
-      this.clearInstantHighlight();
+      this.clearChargeSurge();
     }
 
     this.latestSnapshot = snapshot;
@@ -319,27 +571,6 @@ export class AppUI {
 
     if (TIMED_SKILL_IDS.includes(effect)) {
       this.buffTriggerOrder = [effect, ...this.buffTriggerOrder.filter((id) => id !== effect)];
-    } else if (effect === 'skill-vortex') {
-      const devouredCount = snapshot.lastSkillTriggered?.devouredGoodIndices?.length ?? 0;
-      const skill = BOARD_SKILLS['skill-vortex'];
-      this.setInstantHighlight({
-        id: 'skill-vortex',
-        title: skill.name,
-        description: devouredCount > 0
-          ? `清雷收割 ${devouredCount} 个，压轴补刷 2 只`
-          : '清空炸弹羊，压轴登场金毛羊',
-        badge: '瞬发',
-        icon: skill.icon,
-      });
-    } else if (effect === 'skill-guard') {
-      const skill = BOARD_SKILLS['skill-guard'];
-      this.setInstantHighlight({
-        id: 'skill-guard',
-        title: skill.name,
-        description: GUARD_DESCRIPTIONS[snapshot.lastGuardOutcome] ?? (skill.description ?? ''),
-        badge: '瞬发',
-        icon: skill.icon,
-      });
     }
 
     const combo = snapshot.combo ?? 0;
@@ -357,18 +588,27 @@ export class AppUI {
       this.toggleClass('#combo-burst', 'is-overdrive', isOverdrive);
     }
 
-    if (POP_EFFECTS.has(effect)) {
-      this.hasHitTarget = true;
-      if (comboVisible) this.triggerComboPunch();
+    if (POP_EFFECTS.has(effect) && comboVisible) {
+      this.triggerComboPunch();
+      this.get('#combo-burst').classList.toggle('is-timer-alt');
+    } else if (effect === 'shield-block' && comboVisible) {
+      this.get('#combo-burst').classList.toggle('is-timer-alt');
     }
 
-    const showHint = this.resourcesReady && !this.hasHitTarget && isPlaying;
-    if (showHint !== this.lastShowHint) {
-      this.lastShowHint = showHint;
-      this.toggleClass('#play-hint', 'is-visible', showHint);
+    const hasTappable = Array.isArray(snapshot.slots)
+      && snapshot.slots.some((slot) => slot.active && slot.kind !== 'thorn');
+    const comboTimerPaused = !comboVisible
+      || (snapshot.activeBuffs?.freezeMs ?? 0) > 0
+      || (snapshot.activeBuffs?.rushMs ?? 0) > 0
+      || !hasTappable;
+    if (comboTimerPaused !== this.lastComboTimerPaused) {
+      this.lastComboTimerPaused = comboTimerPaused;
+      this.toggleClass('#combo-burst', 'is-timer-paused', comboTimerPaused);
     }
 
-    this.syncSkillPanel(snapshot, isPlaying && this.resourcesReady, showHint);
+    this.syncStartOverlay(snapshot);
+    this.syncChargeMeter(snapshot, this.resourcesReady);
+    this.syncSkillPanel(snapshot, isPlaying && this.resourcesReady);
     this.syncGameOverModal(snapshot);
     this.handleFeedbackEffect(snapshot, effect);
   }
@@ -409,42 +649,107 @@ export class AppUI {
     }
   }
 
-  setInstantHighlight(highlight) {
-    this.instantHighlight = highlight;
-    if (this.instantHighlightTimer !== undefined) {
-      window.clearTimeout(this.instantHighlightTimer);
+  syncStartOverlay(snapshot) {
+    const isVisible = Boolean(this.resourcesReady && snapshot?.phase === 'idle');
+    const bestScore = Math.max(0, Math.floor(snapshot?.bestScore ?? 0));
+    const bestWave = Math.max(1, Math.floor(snapshot?.bestWave ?? 1));
+    const key = isVisible ? `1|${bestScore}|${bestWave}` : '0';
+    if (key === this.lastStartOverlayKey) return;
+    this.lastStartOverlayKey = key;
+
+    const wasVisible = this.wasStartOverlayVisible;
+    this.wasStartOverlayVisible = isVisible;
+
+    const overlay = this.get('#start-overlay');
+    if (!isVisible && typeof document !== 'undefined' && overlay.contains(document.activeElement)) {
+      document.activeElement.blur?.();
     }
-    this.instantHighlightTimer = window.setTimeout(() => {
-      this.instantHighlightTimer = undefined;
-      this.instantHighlight = null;
-      if (this.latestSnapshot?.phase === 'playing') {
-        const showHintNow = this.resourcesReady && !this.hasHitTarget;
-        this.syncSkillPanel(this.latestSnapshot, this.resourcesReady, showHintNow);
+    this.toggleClass(overlay, 'is-visible', isVisible);
+    this.attribute(overlay, 'aria-hidden', String(!isVisible));
+
+    if (!isVisible) return;
+
+    const bestEl = this.get('#start-best');
+    const hasBest = bestScore > 0;
+    this.toggleClass(bestEl, 'is-visible', hasBest);
+    this.attribute(bestEl, 'aria-hidden', String(!hasBest));
+    const bestText = hasBest ? `历史最佳 ${bestScore} · 第 ${bestWave} 波` : '';
+    if (bestEl.textContent !== bestText) bestEl.textContent = bestText;
+
+    if (!wasVisible) {
+      this.get('#start-button')?.focus?.({ preventScroll: true });
+    }
+  }
+
+  syncChargeMeter(snapshot, canShow) {
+    const state = resolveChargeMeterState(snapshot, canShow);
+    const key = state.visible
+      ? `1|${state.charge}|${state.target}|${state.ready ? 1 : 0}|${state.burstCount}`
+      : '0';
+
+    if (key !== this.lastChargeKey) {
+      this.lastChargeKey = key;
+      const meter = this.get('#charge-meter');
+      this.toggleClass(meter, 'is-visible', state.visible);
+      this.toggleClass(meter, 'is-ready', state.visible && state.ready);
+      this.attribute(meter, 'aria-hidden', String(!state.visible));
+
+      if (state.visible) {
+        this.attribute(meter, 'aria-valuenow', String(state.charge));
+        this.attribute(meter, 'aria-valuemax', String(state.target));
+        this.style('#charge-fill', 'transform', `scaleX(${state.ratio.toFixed(4)})`);
+        this.text('#charge-value', state.label);
+
+        const burstEl = this.get('#charge-burst-tag');
+        const showBurst = Boolean(state.burstTag);
+        this.toggleClass(burstEl, 'is-visible', showBurst);
+        this.attribute(burstEl, 'aria-hidden', String(!showBurst));
+        if (burstEl.textContent !== state.burstTag) burstEl.textContent = state.burstTag;
       }
-    }, INSTANT_HIGHLIGHT_MS);
-  }
-
-  clearInstantHighlight() {
-    if (this.instantHighlightTimer !== undefined) {
-      window.clearTimeout(this.instantHighlightTimer);
-      this.instantHighlightTimer = undefined;
     }
-    this.instantHighlight = null;
+
+    this.chargeFx?.setState(
+      state.visible,
+      state.ratio,
+      state.ready,
+      Boolean(state.burstTag),
+      this.prefersReducedMotion(),
+    );
+    if (state.visible && (snapshot?.lastSkillBurst?.count ?? 0) > 0) {
+      this.triggerChargeSurge();
+      this.chargeFx?.emitBurst();
+    } else if (state.visible && state.charge > this.lastChargeValue) {
+      this.chargeFx?.emitHit(state.ratio, state.charge - this.lastChargeValue);
+    }
+    this.lastChargeValue = state.visible ? state.charge : 0;
   }
 
-  syncSkillPanel(snapshot, canShow, showHint) {
+  triggerChargeSurge() {
+    const meter = this.get('#charge-meter');
+    if (this.chargeSurgeTimer !== undefined) window.clearTimeout(this.chargeSurgeTimer);
+    meter.classList.add('is-surge');
+    meter.classList.toggle('is-surge-alt');
+    this.chargeSurgeTimer = window.setTimeout(() => {
+      this.chargeSurgeTimer = undefined;
+      meter.classList.remove('is-surge', 'is-surge-alt');
+    }, CHARGE_SURGE_DURATION_MS);
+  }
+
+  clearChargeSurge() {
+    if (this.chargeSurgeTimer !== undefined) window.clearTimeout(this.chargeSurgeTimer);
+    this.chargeSurgeTimer = undefined;
+    this.get('#charge-meter').classList.remove('is-surge', 'is-surge-alt');
+  }
+
+  syncSkillPanel(snapshot, canShow) {
     const state = resolveSkillPanelState({
       canShow,
-      showHint,
       activeBuffs: snapshot?.activeBuffs,
       triggerOrder: this.buffTriggerOrder,
-      instantHighlight: this.instantHighlight,
-      waveTheme: snapshot?.waveTheme || 'standard',
     });
 
-    const p = state.primary;
-    const secondaryKey = state.secondary.map((item) => `${item.id}:${item.sec}`).join(',');
-    const key = `${state.visible ? 1 : 0}|${state.mode}|${state.stackCount}|${p ? `${p.id}|${p.title}|${p.description}|${p.badge}|${p.icon}` : ''}|${secondaryKey}`;
+    const pillsKey = state.pills.map((item) => `${item.id}:${item.sec}`).join(',');
+    const key = `${state.visible ? 1 : 0}|${pillsKey}`;
     if (key === this.lastSkillPanelKey) return;
     this.lastSkillPanelKey = key;
 
@@ -452,56 +757,20 @@ export class AppUI {
     this.toggleClass(container, 'is-visible', state.visible);
     this.attribute(container, 'aria-hidden', String(!state.visible));
 
-    const secondaryRow = this.get('.skill-panel-secondary');
-    const hasSecondary = state.visible && state.secondary.length > 0;
-    this.toggleClass(secondaryRow, 'has-secondary', hasSecondary);
-    this.attribute(secondaryRow, 'aria-hidden', String(!hasSecondary));
-
-    const secondaryMap = new Map(state.secondary.map((item) => [item.id, item]));
+    const pillIndexMap = new Map(state.pills.map((item, idx) => [item.id, { item, idx }]));
     for (const id of TIMED_SKILL_IDS) {
-      const entry = secondaryMap.get(id);
+      const entry = pillIndexMap.get(id);
       const pill = this.get(`.active-buff-pill[data-buff-id="${id}"]`);
       const active = state.visible && Boolean(entry);
       this.toggleClass(pill, 'is-visible', active);
       this.attribute(pill, 'aria-hidden', String(!active));
       if (entry) {
+        this.style(pill, 'order', String(entry.idx));
         const label = this.get(`.active-buff-pill[data-buff-id="${id}"] span`);
-        const nextText = `${entry.shortLabel} ${entry.sec}s`;
+        const nextText = `${entry.item.shortLabel} ${entry.item.sec}s`;
         if (label.textContent !== nextText) label.textContent = nextText;
       }
     }
-
-    if (!p) return;
-
-    const primaryCard = this.get('.skill-panel-primary');
-    this.attribute(primaryCard, 'data-skill-id', p.id);
-
-    const iconImg = this.get('.skill-panel-icon-img');
-    if (p.icon) {
-      const nextSrc = `art/${p.icon}.webp`;
-      if (iconImg.getAttribute('src') !== nextSrc) {
-        iconImg.setAttribute('src', nextSrc);
-      }
-    } else if (iconImg.hasAttribute('src')) {
-      iconImg.removeAttribute('src');
-    }
-
-    this.text('.skill-panel-title', p.title);
-    this.text('.skill-panel-desc', p.description);
-
-    const stackEl = this.get('.skill-panel-stack');
-    const showStack = state.stackCount >= 2;
-    this.toggleClass(stackEl, 'is-visible', showStack);
-    this.attribute(stackEl, 'aria-hidden', String(!showStack));
-    const stackText = showStack ? `×${state.stackCount} 叠加` : '';
-    if (stackEl.textContent !== stackText) stackEl.textContent = stackText;
-
-    const badgeEl = this.get('.skill-panel-badge');
-    const showBadge = Boolean(p.badge);
-    this.toggleClass(badgeEl, 'is-visible', showBadge);
-    this.attribute(badgeEl, 'aria-hidden', String(!showBadge));
-    const badgeText = showBadge ? p.badge : '';
-    if (badgeEl.textContent !== badgeText) badgeEl.textContent = badgeText;
   }
 
   syncGameOverModal(snapshot) {
@@ -515,9 +784,11 @@ export class AppUI {
     const maxCombo = snapshot.maxCombo ?? 0;
     const poppedCount = snapshot.poppedCount ?? 0;
     const skillsTriggered = snapshot.skillsTriggered ?? 0;
+    const wavePopped = snapshot.wavePopped ?? 0;
+    const waveTarget = snapshot.waveTarget ?? 12;
     const isNewBest = Boolean(snapshot.isNewBest) && score > 0;
     const key = isGameOver
-      ? `1|${reason}|${rankId}|${score}|${bestScore}|${wave}|${maxCombo}|${poppedCount}|${skillsTriggered}|${isNewBest ? 1 : 0}`
+      ? `1|${reason}|${rankId}|${score}|${bestScore}|${wave}|${wavePopped}|${waveTarget}|${maxCombo}|${poppedCount}|${skillsTriggered}|${isNewBest ? 1 : 0}`
       : '0';
 
     if (key === this.lastGameOverKey) return;
@@ -550,6 +821,12 @@ export class AppUI {
     this.text('#gameover-wave', String(wave));
     this.text('#gameover-max-combo', String(maxCombo));
     this.text('#gameover-popped', `击破 ${poppedCount} · 技能 ${skillsTriggered}`);
+
+    const gap = resolveGameOverGap(snapshot);
+    const gapEl = this.get('.gameover-gap');
+    this.attribute(gapEl, 'data-tone', gap.tone);
+    this.text('.gameover-gap-label', gap.label);
+    this.style('.gameover-gap-fill', 'transform', `scaleX(${gap.ratio.toFixed(4)})`);
 
     if (!wasVisible) {
       this.get('#restart-button')?.focus?.({ preventScroll: true });
@@ -642,9 +919,7 @@ export class AppUI {
     toast.textContent = message;
     toast.classList.remove('is-wave', 'is-skill', 'is-guard', 'is-hurt');
     if (tone) toast.classList.add(tone);
-    const reducedMotion = typeof window.matchMedia === 'function'
-      && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    toast.classList.toggle('is-static', reducedMotion);
+    toast.classList.toggle('is-static', this.prefersReducedMotion());
     toast.classList.add('is-active');
     toast.classList.toggle('is-alt');
     if (this.toastTimer !== undefined) window.clearTimeout(this.toastTimer);
@@ -681,14 +956,15 @@ export class AppUI {
     const delay = Math.max(0, 500 - (performance.now() - this.loadingStartedAt));
     this.loadingCompletionTimer = window.setTimeout(() => {
       this.loadingCompletionTimer = undefined;
-      this.resourcesReady = true;
       const loading = this.get('#loading-screen');
       loading.classList.add('is-complete');
       this.loadingHideTimer = window.setTimeout(() => {
         this.loadingHideTimer = undefined;
+        this.resourcesReady = true;
         loading.classList.remove('is-visible');
         loading.setAttribute('aria-hidden', 'true');
-        this.controller.start();
+        const currentSnapshot = this.latestSnapshot ?? this.controller.getSnapshot();
+        this.sync({ snapshot: currentSnapshot, effect: 'none' });
       }, 360);
     }, delay);
   }
@@ -702,7 +978,8 @@ export class AppUI {
       window.clearTimeout(this.loadingHideTimer);
       this.loadingHideTimer = undefined;
     }
-    this.clearInstantHighlight();
+    this.clearChargeSurge();
+    this.chargeFx?.clear();
     this.clearComboPunch();
     this.clearToast();
     this.liveToken += 1;
@@ -810,29 +1087,34 @@ export class AppUI {
       </section>
 
       <aside id="active-buffs" class="active-buffs" aria-label="当前生效技能" aria-hidden="true">
-        <div class="skill-panel-secondary" aria-hidden="true">
-          ${buffPills}
-        </div>
-        <div class="skill-panel-primary" data-skill-id="idle">
-          <span class="skill-panel-icon" aria-hidden="true">
-            <img class="skill-panel-icon-img" alt="" draggable="false">
-          </span>
-          <div class="skill-panel-copy">
-            <div class="skill-panel-head">
-              <strong class="skill-panel-title"></strong>
-              <b class="skill-panel-stack" aria-hidden="true"></b>
-            </div>
-            <p class="skill-panel-desc"></p>
-          </div>
-          <span class="skill-panel-badge" aria-hidden="true"></span>
-        </div>
+        ${buffPills}
       </aside>
+
+      <div id="charge-meter" class="charge-meter" role="progressbar" aria-label="奇物蓄能进度" aria-valuemin="0" aria-valuemax="8" aria-valuenow="0" aria-hidden="true">
+        <canvas class="charge-fx-canvas" width="360" height="120" aria-hidden="true"></canvas>
+        <div class="charge-meter-track" aria-hidden="true">
+          <i id="charge-fill" class="charge-meter-fill" style="transform:scaleX(0)"></i>
+        </div>
+        <div class="charge-meter-meta">
+          <strong id="charge-value" class="charge-meter-value">0/8</strong>
+          <span id="charge-burst-tag" class="charge-burst-tag" aria-hidden="true"></span>
+        </div>
+      </div>
 
       <div id="combo-burst" class="combo-burst" aria-hidden="true">
         <span><b id="combo-burst-value">2</b><i>连击</i></span>
         <strong>COMBO</strong>
+        <div class="combo-timer-track" aria-hidden="true"><i class="combo-timer-fill"></i></div>
       </div>
-      <p id="play-hint" class="play-hint">点击爵士羊与金毛羊冲波，躲开炸弹羊，点奇物放绝招！</p>
+
+      <section id="start-overlay" class="start-overlay" role="dialog" aria-modal="true" aria-labelledby="start-title" aria-hidden="true">
+        <div class="start-card">
+          <h2 id="start-title" class="start-title">戏羊羊</h2>
+          <span class="start-subtitle">STAGE LAMBS</span>
+          <p id="start-best" class="start-best" aria-hidden="true"></p>
+          <button type="button" id="start-button" class="start-button">点击开始游戏</button>
+        </div>
+      </section>
 
       <section id="gameover-modal" class="gameover-modal" role="dialog" aria-modal="true" aria-labelledby="gameover-reason" aria-hidden="true">
         <div class="gameover-card">
@@ -861,6 +1143,12 @@ export class AppUI {
             </div>
           </div>
           <p id="gameover-popped" class="gameover-popped">击破 0 · 技能 0</p>
+          <div class="gameover-gap" data-tone="quota">
+            <span class="gameover-gap-label"></span>
+            <div class="gameover-gap-track" aria-hidden="true">
+              <i class="gameover-gap-fill" style="transform:scaleX(0)"></i>
+            </div>
+          </div>
           <button type="button" id="restart-button" class="restart-button">再来一局</button>
         </div>
       </section>

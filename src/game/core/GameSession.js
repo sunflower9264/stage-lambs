@@ -17,6 +17,8 @@ export const MAX_GUARD_PER_WAVE = 1;
 export const QUICK_POP_WINDOW_MS = 420;
 export const MISTAKE_DEBOUNCE_MS = 350;
 export const THORN_SAFE_COOLDOWN_MS = 650;
+export const THORN_ARMING_MS = 200;
+export const WAVE_TRANSITION_SAFE_MS = 500;
 const THORN_PRD_STEP = 0.18;
 export const BASE_POINTS = 10;
 export const COMBO_BONUS_CAP = 15;
@@ -25,6 +27,11 @@ export const WAVE_TIME_BONUS_PER_SEC = 15;
 export const FREE_HEAL_MAX_WAVE = 6;
 export const COMBO_DECAY_WINDOW_MS = 1600;
 export const SKILL_COMBO_GUARANTEE = 8;
+export const SKILL_CHARGE_BASE = 1;
+export const SKILL_CHARGE_QUICK_BONUS = 1;
+export const SKILL_CHARGE_GOLDEN_BONUS = 1;
+export const SKILL_CHARGE_SPRINT_BONUS = 1;
+export const SKILL_EXPIRE_CHARGE_REFUND = 2;
 export const MIN_SKILL_LIFETIME_MS = 1400;
 export const SKILL_EXPIRE_PITY_REFUND = 4;
 export const RUSH_SCORE_MULTIPLIER = 1.5;
@@ -278,7 +285,7 @@ export class GameSession {
   score = 0;
   combo = 0;
   maxCombo = 0;
-  comboSinceSkill = 0;
+  skillCharge = 0;
   comboIdleMs = 0;
   poppedCount = 0;
   quickPopCount = 0;
@@ -291,6 +298,7 @@ export class GameSession {
   slotThornSafeCooldowns = new Array(BOARD_ROWS * BOARD_COLS).fill(0);
   thornCooldownSpawns = 0;
   thornEligibleMisses = 0;
+  waveSafeMs = 0;
   spawnTimerMs = getWaveConfig(1).spawnIntervalMs;
   spawnCount = 0;
   lastSelectedIndex = null;
@@ -308,9 +316,49 @@ export class GameSession {
   lastWaveCleared = null;
   lastSpawnPattern = null;
   lastBuffExtendMs = 0;
+  lastSkillBurst = null;
 
   constructor(random = createSeededRandom()) {
     this.random = random;
+  }
+
+  get comboSinceSkill() {
+    return this.skillCharge;
+  }
+
+  set comboSinceSkill(value) {
+    this.skillCharge = value;
+  }
+
+  getEffectiveSkillBurstCount(config = getWaveConfig(this.wave)) {
+    let count = config.baseSkillBurstCount;
+    const isSprint = this.waveRemainingMs <= FINAL_SPRINT_MS;
+    if (
+      config.wave >= 5
+      && config.wave <= 7
+      && (config.theme === 'gold-blitz' || isSprint || this.combo >= 25)
+    ) {
+      count = Math.max(count, 2);
+    } else if (
+      config.wave >= 8
+      && config.wave <= 10
+      && (isSprint || this.combo >= 50)
+    ) {
+      count = Math.max(count, 3);
+    } else if (
+      config.wave >= 11
+      && (isSprint || this.combo >= 25)
+    ) {
+      count = Math.max(count, 3);
+    }
+    return Math.min(config.maxActiveSkills, Math.max(1, count));
+  }
+
+  computeSkillChargeGain({ quickPop = false, wasGolden = false } = {}) {
+    return SKILL_CHARGE_BASE
+      + (quickPop ? SKILL_CHARGE_QUICK_BONUS : 0)
+      + (wasGolden ? SKILL_CHARGE_GOLDEN_BONUS : 0)
+      + (this.waveRemainingMs <= FINAL_SPRINT_MS ? SKILL_CHARGE_SPRINT_BONUS : 0);
   }
 
   getEffectiveSpawnIntervalMs(
@@ -413,6 +461,9 @@ export class GameSession {
     if (this.spawnTimerMs > 0) {
       min = Math.min(min, this.spawnTimerMs);
     }
+    if (this.waveSafeMs > 0) {
+      min = Math.min(min, this.waveSafeMs);
+    }
     for (const key of BUFF_KEYS) {
       if (this.activeBuffs[key] > 0) {
         min = Math.min(min, this.activeBuffs[key]);
@@ -437,6 +488,7 @@ export class GameSession {
     this.lastWaveCleared = null;
     this.lastSpawnPattern = null;
     this.lastBuffExtendMs = 0;
+    this.lastSkillBurst = null;
   }
 
   start() {
@@ -452,7 +504,7 @@ export class GameSession {
     this.score = 0;
     this.combo = 0;
     this.maxCombo = 0;
-    this.comboSinceSkill = 0;
+    this.skillCharge = 0;
     this.comboIdleMs = 0;
     this.poppedCount = 0;
     this.quickPopCount = 0;
@@ -465,6 +517,7 @@ export class GameSession {
     this.slotThornSafeCooldowns = new Array(BOARD_ROWS * BOARD_COLS).fill(0);
     this.thornCooldownSpawns = 0;
     this.thornEligibleMisses = 0;
+    this.waveSafeMs = 0;
     const config = getWaveConfig(1);
     this.spawnTimerMs = config.spawnIntervalMs;
     this.spawnCount = 0;
@@ -517,27 +570,34 @@ export class GameSession {
     return 0.65;
   }
 
-  pickSkillId() {
+  pickSkillId(excludeIds = null) {
     const guardAllowed = !(this.hearts >= MAX_HEARTS && this.shields >= MAX_SHIELDS)
       && this.waveGuardSpawns < MAX_GUARD_PER_WAVE;
     const guardWeight = guardAllowed ? this.getGuardWeight() : 0;
     const isRush = this.activeBuffs.rushMs > 0;
 
-    const candidates = BOARD_SKILL_IDS
-      .filter((id) => {
-        if (id === 'skill-guard' && !guardAllowed) return false;
-        const skill = BOARD_SKILLS[id];
-        if (isRush && skill.blocksThorns) return false;
-        if (
-          skill.buffKey
-          && this.activeBuffs[skill.buffKey] > 0
-          && this.buffRestacks[skill.buffKey] >= MAX_BUFF_RESTACKS
-        ) {
-          return false;
-        }
-        return true;
-      })
-      .map((id) => ({ id, weight: id === 'skill-guard' ? guardWeight : 1.0 }));
+    const legalIds = BOARD_SKILL_IDS.filter((id) => {
+      if (id === 'skill-guard' && !guardAllowed) return false;
+      const skill = BOARD_SKILLS[id];
+      if (isRush && skill.blocksThorns) return false;
+      if (
+        skill.buffKey
+        && this.activeBuffs[skill.buffKey] > 0
+        && this.buffRestacks[skill.buffKey] >= MAX_BUFF_RESTACKS
+      ) {
+        return false;
+      }
+      return true;
+    });
+
+    const dedupedIds = excludeIds && excludeIds.size > 0
+      ? legalIds.filter((id) => !excludeIds.has(id))
+      : legalIds;
+    const poolIds = dedupedIds.length > 0 ? dedupedIds : legalIds;
+    const candidates = poolIds.map((id) => ({
+      id,
+      weight: id === 'skill-guard' ? guardWeight : 1.0,
+    }));
 
     const totalWeight = candidates.reduce((sum, entry) => sum + entry.weight, 0);
     let cursor = clampedRoll(this.random) * totalWeight;
@@ -546,6 +606,57 @@ export class GameSession {
       if (cursor < 0) return entry.id;
     }
     return candidates[candidates.length - 1].id;
+  }
+
+  tryTriggerSkillChargeBurst(originIndex = null) {
+    if (this.phase !== 'playing') return false;
+    const config = getWaveConfig(this.wave);
+    if (this.skillCharge < config.skillChargeTarget) return false;
+
+    let activeSkillCount = 0;
+    const activeSkillIds = new Set();
+    for (const slot of this.slots) {
+      if (slot.active && isSkillKind(slot.kind)) {
+        activeSkillCount += 1;
+        activeSkillIds.add(slot.kind);
+      }
+    }
+
+    const available = config.maxActiveSkills - activeSkillCount;
+    if (available <= 0) {
+      this.skillCharge = config.skillChargeTarget;
+      return false;
+    }
+
+    const toSpawn = Math.min(available, this.getEffectiveSkillBurstCount(config));
+    const skillLifetimeMs = Math.max(MIN_SKILL_LIFETIME_MS, config.bubbleLifetimeMs);
+    const excludeSlots = new Set();
+    if (originIndex !== null && originIndex !== undefined) {
+      excludeSlots.add(originIndex);
+    }
+
+    const spawnedIndices = [];
+    for (let i = 0; i < toSpawn; i += 1) {
+      const skillId = this.pickSkillId(activeSkillIds);
+      const spawnedIndex = this.spawnInEmptySlot(skillId, skillLifetimeMs, 0, excludeSlots);
+      if (spawnedIndex === null) break;
+      spawnedIndices.push(spawnedIndex);
+      excludeSlots.add(spawnedIndex);
+      activeSkillIds.add(skillId);
+      if (skillId === 'skill-guard') this.waveGuardSpawns += 1;
+    }
+
+    if (spawnedIndices.length === 0) {
+      this.skillCharge = config.skillChargeTarget;
+      return false;
+    }
+
+    this.lastSkillBurst = { count: spawnedIndices.length, indices: spawnedIndices };
+    this.skillCharge = Math.min(
+      config.skillChargeTarget - 1,
+      Math.max(0, this.skillCharge - config.skillChargeTarget),
+    );
+    return true;
   }
 
   spawnNextBubble(
@@ -558,29 +669,34 @@ export class GameSession {
     let activeCount = 0;
     let activeThorns = 0;
     let activeGood = 0;
-    let hasActiveSkill = false;
+    let activeSkillCount = 0;
+    const activeSkillIds = new Set();
     for (const slot of this.slots) {
       if (!slot.active) continue;
       activeCount += 1;
       if (slot.kind === 'thorn') activeThorns += 1;
       else if (isGoodKind(slot.kind)) activeGood += 1;
-      else if (isSkillKind(slot.kind)) hasActiveSkill = true;
+      else if (isSkillKind(slot.kind)) {
+        activeSkillCount += 1;
+        activeSkillIds.add(slot.kind);
+      }
     }
-    const maxConcurrent = this.getEffectiveMaxConcurrent(isRush, isMagnet, isCannon);
-    if (activeCount >= maxConcurrent) return 1;
     const config = getWaveConfig(this.wave);
-    const skillLifetimeMs = Math.max(MIN_SKILL_LIFETIME_MS, config.bubbleLifetimeMs);
-
-    if (this.comboSinceSkill >= SKILL_COMBO_GUARANTEE && !hasActiveSkill) {
-      const skillId = this.pickSkillId();
-      const spawned = this.spawnInEmptySlot(skillId, skillLifetimeMs, 0);
-      if (spawned !== null) {
+    if (
+      activeCount < BOARD_ROWS * BOARD_COLS
+      && this.skillCharge >= config.skillChargeTarget
+      && activeSkillCount < config.maxActiveSkills
+    ) {
+      if (this.tryTriggerSkillChargeBurst()) {
         this.spawnCount += 1;
         if (this.thornCooldownSpawns > 0) this.thornCooldownSpawns -= 1;
-        if (skillId === 'skill-guard') this.waveGuardSpawns += 1;
       }
       return 1;
     }
+
+    const maxConcurrent = this.getEffectiveMaxConcurrent(isRush, isMagnet, isCannon);
+    if (activeCount >= maxConcurrent) return 1;
+    const skillLifetimeMs = Math.max(MIN_SKILL_LIFETIME_MS, config.bubbleLifetimeMs);
 
     if (isRush) {
       const goldenCutoff = Math.min(0.36, config.goldenChance + 0.08) + (isSprint ? SPRINT_GOLDEN_BONUS : 0);
@@ -600,7 +716,7 @@ export class GameSession {
     const maxNew = maxConcurrent - activeCount;
     if (this.wave >= 2 && this.spawnCount % 5 === 0 && maxNew >= 2) {
       const patternResult = buildPatternPlacements(this.slots, config, this.random, maxNew, {
-        allowThorn: !isFrozen && activeThorns < config.maxActiveThorns && this.thornCooldownSpawns === 0,
+        allowThorn: !isFrozen && this.waveSafeMs <= 0 && activeThorns < config.maxActiveThorns && this.thornCooldownSpawns === 0,
         isThornSlotAllowed: (index) => this.slotThornSafeCooldowns[index] <= 0,
       });
       if (patternResult) {
@@ -625,11 +741,12 @@ export class GameSession {
     }
 
     const canSpawnThorn = !isFrozen
+      && this.waveSafeMs <= 0
       && activeThorns < config.maxActiveThorns
       && activeGood > 0
       && this.thornCooldownSpawns === 0;
     const roll = clampedRoll(this.random);
-    const skillChance = hasActiveSkill ? 0 : config.skillChance;
+    const skillChance = activeSkillCount >= config.maxActiveSkills ? 0 : config.skillChance;
     const maxThorn = Math.max(
       config.thornChance,
       0.92 - skillChance - config.armorChance - config.goldenChance,
@@ -648,7 +765,7 @@ export class GameSession {
     let spawned = null;
     let spawnedThorn = false;
     if (roll < skillChance) {
-      const skillId = this.pickSkillId();
+      const skillId = this.pickSkillId(activeSkillIds);
       spawned = this.spawnInEmptySlot(skillId, skillLifetimeMs, 0);
       if (spawned !== null && skillId === 'skill-guard') this.waveGuardSpawns += 1;
     } else if (roll < skillChance + thornChance) {
@@ -695,6 +812,7 @@ export class GameSession {
     this.waveGuardSpawns = 0;
     this.thornCooldownSpawns = 0;
     this.thornEligibleMisses = 0;
+    this.waveSafeMs = WAVE_TRANSITION_SAFE_MS;
     this.waveRemainingMs = WAVE_DURATION_MS;
     this.waveDamaged = false;
   }
@@ -703,7 +821,7 @@ export class GameSession {
     this.lastQuotaFailed = true;
     this.hearts = Math.max(0, this.hearts - 1);
     this.combo = 0;
-    this.comboSinceSkill = 0;
+    this.skillCharge = 0;
     this.comboIdleMs = 0;
     if (this.hearts === 0) {
       this.phase = 'gameover';
@@ -763,7 +881,7 @@ export class GameSession {
   applyDamage(reason, index) {
     this.hearts = Math.max(0, this.hearts - 1);
     this.combo = 0;
-    this.comboSinceSkill = 0;
+    this.skillCharge = 0;
     this.comboIdleMs = 0;
     this.waveDamaged = true;
     if (this.hearts === 0) {
@@ -896,12 +1014,15 @@ export class GameSession {
       this.slotThornSafeCooldowns[index] = THORN_SAFE_COOLDOWN_MS;
       this.lastSelectedIndex = index;
       this.combo = 0;
-      this.comboSinceSkill = 0;
+      this.skillCharge = Math.floor(this.skillCharge / 2);
       this.comboIdleMs = 0;
       return this.update('empty-miss', index);
     }
 
     if (slot.kind === 'thorn') {
+      if (slot.elapsedMs < THORN_ARMING_MS) {
+        return this.update('none');
+      }
       resetSlot(slot);
       this.slotThornSafeCooldowns[index] = THORN_SAFE_COOLDOWN_MS;
       this.lastSelectedIndex = index;
@@ -924,7 +1045,7 @@ export class GameSession {
       slot.elapsedMs = Math.max(0, slot.elapsedMs - ARMOR_EXTEND_MS);
       this.combo += 1;
       this.maxCombo = Math.max(this.maxCombo, this.combo);
-      this.comboSinceSkill += 1;
+      this.skillCharge += this.computeSkillChargeGain({ quickPop, wasGolden: false });
       this.comboIdleMs = 0;
       this.applyHitExtension();
       let gained = Math.round(pointsForCombo(this.combo) * (quickPop ? 1.5 : 1) * rushMult);
@@ -936,6 +1057,7 @@ export class GameSession {
       if (this.lastClearedIndices.length > 0) {
         this.tryAdvanceClearedWave(false);
       }
+      this.tryTriggerSkillChargeBurst(index);
       this.refillIfOffensiveBoardEmpty();
       return this.update('armor-break', index);
     }
@@ -954,7 +1076,7 @@ export class GameSession {
     this.lastClearedIndices = [index];
     this.combo += 1;
     this.maxCombo = Math.max(this.maxCombo, this.combo);
-    this.comboSinceSkill += 1;
+    this.skillCharge += this.computeSkillChargeGain({ quickPop, wasGolden });
     this.comboIdleMs = 0;
     this.applyHitExtension();
     this.poppedCount += 1;
@@ -972,6 +1094,7 @@ export class GameSession {
     this.score += gained;
     this.lastScoreDelta = gained;
     this.tryAdvanceClearedWave(false);
+    this.tryTriggerSkillChargeBurst(index);
     this.refillIfOffensiveBoardEmpty();
 
     return this.update(quickPop ? 'quick-pop' : 'pop', index);
@@ -988,7 +1111,6 @@ export class GameSession {
     this.lastSelectedIndex = originIndex;
     this.combo += 1;
     this.maxCombo = Math.max(this.maxCombo, this.combo);
-    this.comboSinceSkill = 0;
     this.comboIdleMs = 0;
     this.poppedCount += 1;
     this.wavePopped += 1;
@@ -1023,6 +1145,7 @@ export class GameSession {
     if (!ctx.waveHandled) {
       this.tryAdvanceClearedWave(false);
     }
+    this.skillCharge = Math.min(this.skillCharge, getWaveConfig(this.wave).skillChargeTarget);
     this.refillIfOffensiveBoardEmpty();
 
     return this.update(skill.id, originIndex);
@@ -1058,6 +1181,9 @@ export class GameSession {
         }
       }
       this.spawnTimerMs = Math.max(0, this.spawnTimerMs - step);
+      if (this.waveSafeMs > 0) {
+        this.waveSafeMs = Math.max(0, this.waveSafeMs - step);
+      }
 
       if (this.combo > 0 && !frozenDuringStep && !rushDuringStep && hasTappableDuringStep) {
         this.comboIdleMs += step;
@@ -1085,7 +1211,13 @@ export class GameSession {
           const expiredIndex = slot.index;
           resetSlot(slot);
           if (isSkillKind(expiredKind)) {
-            this.comboSinceSkill = Math.min(this.comboSinceSkill, SKILL_EXPIRE_PITY_REFUND);
+            const config = getWaveConfig(this.wave);
+            if (this.skillCharge > 0 && this.skillCharge < Math.floor(config.skillChargeTarget / 2)) {
+              this.skillCharge = Math.min(
+                config.skillChargeTarget - 1,
+                this.skillCharge + SKILL_EXPIRE_CHARGE_REFUND,
+              );
+            }
             continue;
           }
           if (!isGoodKind(expiredKind)) continue;
@@ -1133,7 +1265,11 @@ export class GameSession {
       rank: getRankForScore(this.score),
       combo: this.combo,
       maxCombo: this.maxCombo,
-      comboSinceSkill: this.comboSinceSkill,
+      comboSinceSkill: this.skillCharge,
+      skillCharge: this.skillCharge,
+      skillChargeTarget: config.skillChargeTarget,
+      maxActiveSkills: config.maxActiveSkills,
+      nextSkillBurstCount: this.getEffectiveSkillBurstCount(config),
       poppedCount: this.poppedCount,
       quickPopCount: this.quickPopCount,
       skillsTriggered: this.skillsTriggered,
@@ -1181,6 +1317,12 @@ export class GameSession {
       lastWaveCleared: this.lastWaveCleared ? { ...this.lastWaveCleared } : null,
       lastSpawnPattern: this.lastSpawnPattern,
       lastBuffExtendMs: this.lastBuffExtendMs,
+      lastSkillBurst: this.lastSkillBurst
+        ? {
+            count: this.lastSkillBurst.count,
+            indices: [...this.lastSkillBurst.indices],
+          }
+        : null,
     };
   }
 

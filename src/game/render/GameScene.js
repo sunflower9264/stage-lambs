@@ -14,7 +14,7 @@ import {
   POP_DROPLET_TINTS, TextureAtlas, WIDTH,
 } from './renderCatalog.js';
 import {
-  CircleView, Sprite, TextSprite, drawCircle,
+  CircleView, SlotSparkPopView, Sprite, TextSprite, drawCircle,
   drawEffectLayer, drawSprite,
 } from './views.js';
 
@@ -349,7 +349,11 @@ export class GameScene {
     this.needsRender = true;
     if (snapshot.phase === 'idle') {
       this.resetRuntime(false);
-      this.boardView.setVisible(false);
+      this.boardView.setVisible(true);
+      if (`${snapshot.rows}x${snapshot.cols}` !== this.boardView.currentBoardKey) {
+        this.boardView.build(snapshot);
+      }
+      this.boardView.syncSlots(snapshot, update, null);
       this.syncAudio();
       return;
     }
@@ -393,12 +397,36 @@ export class GameScene {
 
   handleEffect(update, cleared) {
     const { effect, snapshot } = update;
-    if (effect === 'start' || effect === 'none') return;
+    if (effect === 'start') return;
 
-    this.handlePrimaryEffect(update, cleared);
+    if (effect !== 'none') {
+      this.handlePrimaryEffect(update, cleared);
+    }
+
+    if (snapshot.lastSkillBurst?.indices?.length > 0) {
+      this.handleSkillChargeBurst(snapshot.lastSkillBurst);
+    }
 
     if (snapshot.lastWaveCleared) {
       this.handleWaveClearedOverlay(snapshot);
+    }
+  }
+
+  handleSkillChargeBurst(burst) {
+    this.playSfx('gimmick-crit', 0.26, 1.12);
+    if (this.reducedMotion) return;
+    for (const idx of burst.indices ?? []) {
+      const view = Number.isInteger(idx) ? this.boardView.getView(idx) : null;
+      if (!view) continue;
+      const fx = new SlotSparkPopView(view.restX, view.restY, view.diameter * 0.54, 'cannon-spark', 32);
+      this.transientEffects.add(fx);
+      this.tweens.add({
+        targets: fx,
+        progress: 1,
+        duration: 360,
+        ease: 'Cubic.Out',
+        onComplete: () => this.destroyTransient(fx),
+      });
     }
   }
 
@@ -715,8 +743,20 @@ export class GameScene {
   }
 
   syncAudio() {
-    const phase = this.latestSnapshot?.phase;
+    const snapshot = this.latestSnapshot;
+    const phase = snapshot?.phase;
     const shouldPlay = phase === 'playing' && !document.hidden;
+    let mood = 'normal';
+    if (shouldPlay) {
+      if ((snapshot?.activeBuffs?.freezeMs ?? 0) > 0) {
+        mood = 'freeze';
+      } else if ((snapshot?.activeBuffs?.rushMs ?? 0) > 0) {
+        mood = snapshot?.isFinalSprint ? 'rush-sprint' : 'rush';
+      } else if (snapshot?.isFinalSprint) {
+        mood = 'sprint';
+      }
+    }
+    this.audio?.setMusicMood?.(mood);
     const audioKey = shouldPlay ? 'playing' : 'idle';
     if (audioKey === this.audioKey) return;
     this.audioKey = audioKey;

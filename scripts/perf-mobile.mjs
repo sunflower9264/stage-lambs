@@ -60,6 +60,8 @@ try {
 
   await page.goto(`${BASE_URL}?seed=${sampleSeed}`, { waitUntil: 'networkidle' });
   await page.locator('#loading-screen').waitFor({ state: 'hidden', timeout: 15000 });
+  await page.locator('#start-overlay.is-visible #start-button').waitFor({ state: 'visible', timeout: 10000 });
+  await page.locator('#start-button').click();
   await page.waitForFunction(
     () => typeof window.render_game_to_text === 'function'
       && JSON.parse(window.render_game_to_text()).phase === 'playing',
