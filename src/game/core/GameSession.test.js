@@ -434,7 +434,7 @@ test('level.js 创建 4x6 (24孔) 空盘面与确定性随机', () => {
 
 test('重校准段位、分段连击倍率与加分计算准确', () => {
   assert.deepEqual(RANKS.map((r) => [r.id, r.minScore, r.label]), [
-    ['king', 60000, '百老汇王者'],
+    ['king', 60000, '剧场王者'],
     ['diamond', 42000, '钻石大师'],
     ['platinum', 24000, '铂金台柱'],
     ['gold', 12000, '黄金名角'],

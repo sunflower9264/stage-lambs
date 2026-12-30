@@ -112,6 +112,7 @@ const context = await browser.newContext({
 const page = await context.newPage();
 const errors = [];
 attachPageFailureGates(page, errors);
+await stubToySdk(page);
 await attachTelemetryInitScript(page);
 
 try {
@@ -277,6 +278,16 @@ function attachPageFailureGates(targetPage, errorList) {
     if (response.status() >= 400) {
       errorList.push(`http ${response.status()}: ${response.url()}`);
     }
+  });
+}
+
+async function stubToySdk(targetPage) {
+  await targetPage.route('https://s1.hdslb.com/bfs/seed/toy/app/sdk/toy-sdk.js', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/javascript',
+      body: '',
+    });
   });
 }
 
@@ -1008,6 +1019,7 @@ async function runReducedMotionFlow() {
   const rmPage = await rmContext.newPage();
   const rmErrors = [];
   attachPageFailureGates(rmPage, rmErrors);
+  await stubToySdk(rmPage);
   await attachTelemetryInitScript(rmPage);
 
   try {

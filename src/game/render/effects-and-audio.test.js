@@ -354,18 +354,6 @@ function parseResourcesFromMain() {
   };
 }
 
-function parseSwManifest() {
-  const swSource = readFileSync(resolve(PUBLIC_DIR, 'sw.js'), 'utf8');
-  const cacheMatch = swSource.match(/const CACHE_NAME\s*=\s*['"]([^'"]+)['"]/);
-  assert.ok(cacheMatch, 'CACHE_NAME must exist in public/sw.js');
-  const assetsMatch = swSource.match(/const CORE_ASSETS\s*=\s*(\[[\s\S]*?\]);/);
-  assert.ok(assetsMatch, 'CORE_ASSETS must exist in public/sw.js');
-  return {
-    cacheName: cacheMatch[1],
-    coreAssets: Array.from(vm.runInNewContext(assetsMatch[1], {})),
-  };
-}
-
 function createFakeSceneForBoard(reducedMotion = false) {
   const tweens = new TweenManager();
   const animator = new SpriteAnimator();
@@ -453,7 +441,7 @@ test('preload manifest matches disk 1:1 with BGM deferred and lean first screen'
     .sort();
 
   assert.equal(webpFiles.length, 28, `expected 28 WebPs in public/art, got ${webpFiles.length}`);
-  assert.equal(pngFiles.length, 2, `expected 2 PNGs in public/art, got ${pngFiles.length}`);
+  assert.equal(pngFiles.length, 1, `expected 1 PNG in public/art (icon-192.png), got ${pngFiles.length}`);
   assert.deepEqual(wavFiles, EXPECTED_WAV_FILES);
 
   const bgmPath = resolve(AUDIO_DIR, BGM_FILE);
@@ -482,28 +470,6 @@ test('preload manifest matches disk 1:1 with BGM deferred and lean first screen'
     firstScreenBytes < 1536 * 1024,
     `first-screen assets should stay under 1.5 MiB (got ${firstScreenBytes} B)`,
   );
-});
-
-test('service worker cache name and CORE_ASSETS match disk 1:1', () => {
-  const { cacheName, coreAssets } = parseSwManifest();
-  assert.equal(cacheName, 'stage-lambs-cache-v4');
-  assert.equal(coreAssets.length, 67);
-  assert.equal(new Set(coreAssets).size, coreAssets.length, 'CORE_ASSETS must not contain duplicates');
-
-  const publicAssets = [
-    './',
-    './manifest.webmanifest',
-    ...walkFiles(ART_DIR).map((f) => `./art/${relative(ART_DIR, f).replace(/\\/g, '/')}`),
-    ...readdirSync(AUDIO_DIR)
-      .filter((f) => f.endsWith('.wav'))
-      .map((f) => `./audio/${f}`),
-  ];
-  const srcAssets = walkFiles(SRC_DIR)
-    .filter((f) => !f.endsWith('.test.js') && !f.endsWith('.md'))
-    .map((f) => `./src/${relative(SRC_DIR, f).replace(/\\/g, '/')}`);
-
-  const expected = [...publicAssets, ...srcAssets].sort();
-  assert.deepEqual(coreAssets.slice().sort(), expected);
 });
 
 test('BoardInput triggers immediately on pointerdown, supports multi-finger taps, rejects outside edge, and ignores drag/pointerup', () => {
@@ -1357,7 +1323,6 @@ test('BoardView keeps armor break bounce (>= 1.15x, <= 0.85x) anchored at sillY 
 
 test('brand copy uses 爵士羊 without stale 爵士猫 references and sheet anchorY comes directly from SPRITE_MANIFEST', () => {
   const brandFiles = [
-    resolve(PUBLIC_DIR, 'manifest.webmanifest'),
     resolve(ROOT, 'index.html'),
   ];
   for (const filePath of brandFiles) {
@@ -2742,5 +2707,63 @@ test('回归：GameScene 延迟满蓄齐发（effect=none）仍播放音效并�
     engine.stopMusic();
     engine.syncMusic(true, 0.4, true);
     assert.ok(ops.some(([k]) => k === 'freq-cancel'), 'flushMusic must cancel pending filter automation before resetting frequency');
+  });
+});
+
+test('AudioEngine defers BGM start until async AudioContext.resume() resolves to running', async () => {
+  let resolveResume = null;
+  let musicStarts = 0;
+  class AsyncSuspendAudioContext {
+    constructor() {
+      this.state = 'suspended';
+      this.currentTime = 0;
+      this.destination = {};
+    }
+
+    resume() {
+      return new Promise((resolve) => {
+        resolveResume = () => {
+          this.state = 'running';
+          resolve();
+        };
+      });
+    }
+
+    createBufferSource() {
+      return {
+        buffer: null,
+        loop: false,
+        playbackRate: { value: 1 },
+        connect() {},
+        disconnect() {},
+        start() {
+          if (this.loop) musicStarts += 1;
+        },
+        stop() {},
+      };
+    }
+
+    createGain() {
+      return { gain: { value: 1 }, connect() {}, disconnect() {} };
+    }
+
+    decodeAudioData(_copy, onSuccess) {
+      onSuccess({ decoded: true });
+    }
+  }
+
+  await withPatchedGlobals({ AudioContext: AsyncSuspendAudioContext }, async () => {
+    const engine = new AudioEngine();
+    engine.prepare();
+    engine.storeBuffer('bgm', new ArrayBuffer(8));
+    engine.syncMusic(true, 0.4, true);
+
+    assert.equal(musicStarts, 0, 'must not start BGM before async resume resolves');
+    assert.equal(typeof resolveResume, 'function');
+
+    resolveResume();
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(musicStarts, 1, 'must start BGM once async resume resolves to running');
   });
 });

@@ -4,13 +4,8 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
     <meta name="theme-color" content="#261d24">
-    <meta name="description" content="戏羊羊（STAGE LAMBS）：1930s 复古百老汇 4×6 动态打地鼠，点击爵士羊、躲开炸弹羊、释放绝招冲波！">
-    <meta name="mobile-web-app-capable" content="yes">
-    <meta name="apple-mobile-web-app-capable" content="yes">
-    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="description" content="戏羊羊：1930s 复古剧场 4×6 动态打地鼠，点击爵士羊、躲开炸弹羊、释放绝招冲波！">
     <link rel="icon" type="image/png" sizes="192x192" href="art/icon-192.png">
-    <link rel="apple-touch-icon" href="art/icon-192.png">
-    <link rel="manifest" href="manifest.webmanifest">
     <link rel="stylesheet" href="./src/styles.css">
     <link rel="preload" as="image" href="art/bg/stage-bg.webp" fetchpriority="high">
     <link rel="preload" as="image" href="art/ui/loading-crest.webp">
@@ -21,9 +16,8 @@
       <div id="game-shell">
         <div id="game-container"></div>
         <section id="loading-screen" class="loading-screen is-visible" aria-label="正在加载游戏资源" aria-live="polite">
-          <div class="loading-brand" role="img" aria-label="戏羊羊 STAGE LAMBS">
+          <div class="loading-brand" role="img" aria-label="戏羊羊">
             <h1 class="loading-brand-title">戏羊羊</h1>
-            <span class="loading-brand-subtitle">STAGE LAMBS</span>
           </div>
           <div id="loading-progress" class="loading-progress-wrap" role="progressbar" aria-label="游戏资源加载进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
             <div class="loading-progress-bubbles" aria-hidden="true">
@@ -41,6 +35,7 @@
       </div>
     </main>
     <noscript>请启用 JavaScript 后游玩戏羊羊。</noscript>
+    <script src="https://s1.hdslb.com/bfs/seed/toy/app/sdk/toy-sdk.js" defer></script>
     <script type="module" src="./src/main.js"></script>
   </body>
 </html>

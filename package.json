@@ -3,7 +3,7 @@
   "version": "2.0.0",
   "private": true,
   "type": "module",
-  "description": "戏羊羊 (STAGE LAMBS) — a 1930s Broadway theater 4x5 dynamic arcade Whac-A-Mole web game.",
+  "description": "戏羊羊 — a 1930s vintage theater 4x6 dynamic arcade Whac-A-Mole Bilibili Toy game.",
   "engines": {
     "node": ">=20.19.0"
   },
@@ -11,10 +11,15 @@
     "dev": "node scripts/serve.mjs",
     "build": "node scripts/build.mjs",
     "preview": "node scripts/serve.mjs --dist",
+    "preview:toy": "node scripts/serve.mjs --dist --base /toy/stage-lambs/ --port 4174",
+    "toy:check": "node scripts/toy-check.mjs",
+    "e2e:toy": "node scripts/e2e-toy.mjs",
     "generate:audio": "node scripts/generate-audio.mjs",
     "test:logic": "node --test src/game/core/*.test.js",
     "test:effects": "node --test src/game/render/effects-and-audio.test.js",
-    "test": "npm run test:logic && npm run test:effects"
+    "test:platform": "node --test src/platform/*.test.js",
+    "test:build": "node --test scripts/build.test.js",
+    "test": "npm run test:logic && npm run test:effects && npm run test:platform && npm run test:build"
   },
   "devDependencies": {
     "playwright": "1.62.1"

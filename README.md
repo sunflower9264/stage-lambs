@@ -1,12 +1,12 @@
 # 戏羊羊（STAGE LAMBS）
 
-1930s 复古百老汇戏法箱风格的移动端竖屏 H5 **4×6 动态打地鼠街机游戏**（内部规则 ID `stage-lambs`）。零前端框架与零游戏引擎依赖，基于原生 HTML + CSS + ES Modules + Canvas 2D + Web Audio API 构建，内置 1930s 35mm 银盐胶片投影光学层与确定性百老汇大乐队爵士音频管线。
+1930s 复古剧场戏法箱风格的移动端竖屏 B 站 Toy **4×6 动态打地鼠街机游戏**（内部规则 ID `stage-lambs`）。零前端框架与零游戏引擎依赖，基于原生 HTML + CSS + ES Modules + Canvas 2D + Web Audio API 构建，内置 1930s 35mm 银盐胶片投影光学层与确定性复古大乐队爵士音频管线。
 
 加载页结束后直接进入 `playing`，盘面固定 **4×6 共 24 个拱形黄铜暗门孔位**（`132×132` 正方形网格），原创绵羊剧团角色（奶油爵士羊、礼帽金毛羊、潜水铁盔绵羊完整/破盔、猩红炸弹羊）按 8 帧序列帧图集与窗台底边裁切冒出、摇摆、冻结定格、临期预警与下沉；全部击破、十字炮火、九宫殉爆、电弧、旋涡与冰晶特效均由 60–120fps 纯代码渲染。
 
 ## 游戏截图
 
-| 4×6 百老汇戏法箱舞台 | 奇物技能与连爆特效（雷音磁铁） | 百老汇段位结算弹窗 |
+| 4×6 复古剧场戏法箱舞台 | 奇物技能与连爆特效（雷音磁铁） | 剧场段位结算弹窗 |
 | :---: | :---: | :---: |
 | ![4×6 舞台实战](docs/screenshots/gameplay-stage.png) | ![奇物技能与特效](docs/screenshots/gameplay-skills.png) | ![段位结算弹窗](docs/screenshots/gameplay-gameover.png) |
 
@@ -19,7 +19,7 @@
 | **冲刺、主题波与阵型** | 末尾 5 秒（`FINAL_SPRINT_MS = 5000`）刷泡间隔 `×0.75`（下限 `200ms`）且金毛羊概率 `+0.10`；每 3 波轮换 `armor-rush`（铁盔突袭）与 `gold-blitz`（金星狂欢）；第 2 波起每第 5 次刷新尝试生成 4 种 4×6 空间阵型（`row-trio` / `diag-twin` / `thorn-guard` / `corner-pair`）。 |
 | **生命、护盾与断连** | `MAX_HEARTS = 3`、`MAX_SHIELDS = 1`；前 6 波无伤且未满心过波自动回 `+1` 心（`FREE_HEAL_MAX_WAVE = 6`）。空洞误触仅断连（`350ms` 按孔位防抖）；好目标自然过期不断连，但有可点目标且非寒霜/号角期间闲置超过 `1600ms` 仅清 `combo`（保留保底）。炸弹羊扣 1 心（护盾可抵挡 1 次并保连击），超时未达标直接扣 1 心（护盾不抵挡）。 |
 | **连击倍率与保底** | 分段连击倍率：`10+` `1.25×`、`25+` `1.5×`、`50+` `2.0×`，铁盔首击同样递增连击。连续 8 次有效命中/破盔且盘面无活跃奇物时保底刷 1 件奇物（触发才清零，自然过期返还 `4` 保底进度）；同类计时 Buff 单轮至多叠加 `1` 次，进攻型 Buff 支持手动击破续时（`+150ms`/次，上限 `+2500ms`）。 |
-| **百老汇 6 档段位** | `bronze` 青铜戏票 (`0`) / `silver` 白银号手 (`4,000`) / `gold` 黄金名角 (`12,000`) / `platinum` 铂金台柱 (`24,000`) / `diamond` 钻石大师 (`42,000`) / `king` 百老汇王者 (`60,000`)；本地最佳持久化于 `localStorage` 键 `stage-lambs-best`。 |
+| **剧场 6 档段位** | `bronze` 青铜戏票 (`0`) / `silver` 白银号手 (`4,000`) / `gold` 黄金名角 (`12,000`) / `platinum` 铂金台柱 (`24,000`) / `diamond` 钻石大师 (`42,000`) / `king` 剧场王者 (`60,000`)；本地最佳持久化于 `localStorage` 键 `stage-lambs-best`。 |
 
 ### 6 件戏法奇物技能（`src/game/core/skills.js`）
 
@@ -38,12 +38,12 @@
 ├── index.html                      # 竖屏舞台壳、HUD、底部 Buff 栏与结算弹窗 DOM
 ├── public/
 │   ├── art/                        # 27 张 WebP（背景/UI/序列帧/奇物图标）+ 2 张 PWA PNG
-│   ├── audio/                      # 17 个 WAV（16 首屏拟音音效 + 1 后台加载百老汇摇摆爵士 BGM）
+│   ├── audio/                      # 17 个 WAV（16 首屏拟音音效 + 1 后台加载复古摇摆爵士 BGM）
 │   ├── manifest.webmanifest        # PWA 清单
 │   └── sw.js                       # Service Worker（stage-lambs-cache-v3，66 项离线缓存）
 ├── src/
 │   ├── main.js                     # 分层预加载（43 首屏 / 1 延迟 BGM）、组装与 5 个全局自动化接口
-│   ├── styles.css                  # 复古百老汇 UI、合成层动画与响应式/减弱动态适配
+│   ├── styles.css                  # 复古剧场 UI、合成层动画与响应式/减弱动态适配
 │   ├── ui/AppUI.js                 # HUD、底部「主说明卡 + 并发副胶囊」Buff 栏、结算弹窗与无障碍播报
 │   └── game/
 │       ├── core/                   # 纯规则状态机：GameSession / GameController / skills / waves / patterns / level

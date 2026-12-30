@@ -1,7 +1,7 @@
 ---
 type: specification
 title: 戏羊羊（STAGE LAMBS）玩法、DOM 与自动化单一契约
-updated: 2026-12-28
+updated: 2026-12-30
 sources:
   - src/game/core/GameSession.js
   - src/game/core/GameController.js
@@ -9,9 +9,12 @@ sources:
   - src/game/core/waves.js
   - src/game/core/patterns.js
   - src/game/core/level.js
+  - src/platform/toyBridge.js
+  - src/assetUrl.js
   - src/ui/AppUI.js
   - src/main.js
-  - public/sw.js
+  - scripts/build.mjs
+  - scripts/toy-check.mjs
 related:
   - ../index.md
   - ../architecture.md
@@ -123,7 +126,7 @@ related:
 | `gold` | 黄金名角 | `12000` |
 | `platinum` | 铂金台柱 | `24000` |
 | `diamond` | 钻石大师 | `42000` |
-| `king` | 百老汇王者 | `60000` |
+| `king` | 剧场王者 | `60000` |
 
 ## 3. 目标类型与 6 件戏法奇物技能（`src/game/core/skills.js`）
 
@@ -184,7 +187,7 @@ related:
   - `BOARD_PLAY_WIDTH = 528`、`BOARD_PLAY_HEIGHT = 792`（`132×132` 正方形孔位）
   - `COMBAT_TEXT_Y = 266`（位于顶部 `#hud` 底边与棋盘顶边 `310` 之间）
 - **三段式竖向拉伸框体**：`board-frame.webp` 预渲染至 `668×936` 离屏画布，顶部 24% 与底部 24% 保持原比例，中间 52% 竖向拉伸。
-- **百老汇绵羊剧团序列帧与窗台裁切**：4 类角色图集（`target-sheep-idle` / `target-sheep-action` 爵士羊、`golden-sheep-idle` 金毛羊、`armor-sheep-intact` / `armor-sheep-cracked` 潜水铁盔绵羊、`hazard-bomb-sheep-idle` 猩红炸弹羊）采用底边腰线锚点（`SHEET_ANCHOR_Y`：待机 `(224 - 8) / 224`、动作 `(224 - 16) / 224`）落于暗门木质窗台 `sillY = restY + slotSize * 0.39`，配合 `clipSlotArch` 仅裁切弧形黄铜底沿、上方开放不裁耳朵与礼帽。冻结期间（`freezeMs > 0`）暂停 `SpriteAnimator` 帧更新并叠加 `drawSlotFrostOverlay` 霜光；非冻结且停留进度 `>= 70%` 时触发 `drawSlotExpiryUrgency` 底沿预警与微抖（爵士羊切换 F1 惊慌帧），过期下沉与奇物退场在裁切区内平滑沉入暗门。
+- **绵羊剧团序列帧与窗台裁切**：4 类角色图集（`target-sheep-idle` / `target-sheep-action` 爵士羊、`golden-sheep-idle` 金毛羊、`armor-sheep-intact` / `armor-sheep-cracked` 潜水铁盔绵羊、`hazard-bomb-sheep-idle` 猩红炸弹羊）采用底边腰线锚点（`SHEET_ANCHOR_Y`：待机 `(224 - 8) / 224`、动作 `(224 - 16) / 224`）落于暗门木质窗台 `sillY = restY + slotSize * 0.39`，配合 `clipSlotArch` 仅裁切弧形黄铜底沿、上方开放不裁耳朵与礼帽。冻结期间（`freezeMs > 0`）暂停 `SpriteAnimator` 帧更新并叠加 `drawSlotFrostOverlay` 霜光；非冻结且停留进度 `>= 70%` 时触发 `drawSlotExpiryUrgency` 底沿预警与微抖（爵士羊切换 F1 惊慌帧），过期下沉与奇物退场在裁切区内平滑沉入暗门。
 - 技能与过波视觉：奇物图标统一按 `SKILL_ICON_SIZE_RATIO = 0.78` 预热与绘制（`sprites/skill-guard.webp`、`sprites/skill-cannon.webp` 等全量走光栅图集，无矢量兜底），在冒出、悬停、受击膨胀（52ms）与过期下沉全流程持续渲染；`skill-vortex` 采用紫色 `#9b66f2` 向心吞噬吸流并仅对真实收割孔位播放爆发（不虚空捏造幻影）；`skill-cannon` 在命中与破盔首击时通过 `CannonBlastView` 渲染整行与整列烟火十字冲击波、被扫雷孔位 3×3 九宫烟花星爆及孔位局部 `'殉爆！'` 浮字；`skill-magnet` 在命中与破盔首击时均触发发光曲线弧光并播连爆动画；棋盘主边框按单一主导优先级 **`freezeMs > rushMs > cannonMs > magnetMs > isFinalSprint`** 渲染（避免多重边框叠糊），其中 `cannonMs` 采用橘金黄铜星芒烟火边框（`#ff6b35` / `#ffd166` / `#f4c048`），`magnetMs` 采用 1930s Art Deco **玫瑰金电弧边框**（`#e04f8a` / `#ff6fa5` / `#f4c048` + 四角星芒），`shields > 0` 翡翠外光环外偏至 `x - 13` 独立可读。达标即刻过波时在保留主击效果的同时叠加 `level-up` 音效、棋盘弹性缩放与过波光扫，并静默隐藏被清场的刺泡（文字播报统一由左侧 `#level-toast` 承担）；`极速！` / `破盔！` / `殉爆！` 浮字锚定在被击孔位正上方（棋盘内），避免与顶部 `#level-toast` 重叠。
 - `BoardInput.js`：纯多指 **`pointerdown` 即时点击**（命中系数 `0.56`），直接触发 `onSelect`，覆盖全部 24 孔位（含空洞），移除 `pointermove` 漂移取消与 `pointerup` 延迟提交，无抬手延迟且绝不滑消。
 - Canvas `aria-label`：`戏羊羊游戏区：点击冒出的目标，躲开炸弹羊，点击奇物释放绝招`。
@@ -193,24 +196,26 @@ related:
 
 ## 6. `AppUI.js` 与 DOM 契约
 
-- `#loading-screen`：`loading-crest.webp` 徽章 `戏羊羊` + 副标题胶囊 `STAGE LAMBS`，背景仅使用 `stage-bg.webp`。
+- `#loading-screen`：`loading-crest.webp` 徽章 `戏羊羊`，背景仅使用 `stage-bg.webp`。
 - 顶部 `#hud`（兼容 `320×568`、`390×844`、`1280×800`）：
   - 左侧 `#wave-card`：`#wave-value`（含主题短标 `第 3 波 · 铁盔` / `第 6 波 · 金星`）、`#timer-value`（`18s`，整秒缓存，`<= 5s` `.is-urgent` 与 `.is-sprint`，`freezeMs > 0` 时 `#wave-card` / `#timer-value` / `#wave-progress-fill` 亮 `.is-frozen` 冰蓝冻停态）、`.wave-footer`（内含 `#hearts-display`、`#shield-badge`、`#wave-quota`）、`#wave-progress-fill`（随整秒缓存同步宽度）。
   - 右侧 `#score-card`：`#score-value`（`tabular-nums`）与 `#best-value`（`最佳 N`）。
 - **已移除 `#skill-legend`、`#play-hint` 与底部道具说明大卡（`.skill-panel-primary`）**；底部改为留有底边距的常驻 1930s 黄铜蓄能仪 **`#charge-meter`**（`art/ui/charge-bar-frame.webp`，由纯函数 `resolveChargeMeterState()` 驱动，含 `#charge-fill`、`#charge-value` 与 `#charge-burst-tag`），并在其正上方以紧凑复古珐琅胶囊排 **`#active-buffs`**（由 `resolveSkillPanelState()` 驱动，`pointer-events: none`）展示当前生效的 1~4 个计时道具整秒倒计时（无活跃计时道具时隐藏 `#active-buffs`）。
-- 屏幕居中开幕框 **`#start-overlay`**（`art/ui/start-panel.webp`）：加载页隐藏后在 `phase === 'idle'` 显示，后方渲染真实舞台背景与空 4×6 戏法箱，内含 `#start-title`、`#start-best` 与 `#start-button`（`btn-primary.webp`，「点击开始游戏」）。
+- **屏幕居中开幕框 `#start-overlay`**（`art/ui/start-panel.webp`）：加载页隐藏后在 `phase === 'idle'` 显示，后方渲染真实舞台背景与空 4×6 戏法箱，框内仅含 `#start-title`（`戏羊羊`）、`#start-button`（`btn-primary.webp`，「开始游戏」）与 `#start-rank-button`（「剧场榜」）。
 - `#combo-burst`：`combo >= 10` 亮 `.is-hot`、`>= 25` 亮 `.is-fever`、`>= 50` 亮 `.is-overdrive`；底部附纯 CSS 合成层 `1600ms` 衰减条（`.combo-timer-fill`，随命中切换 `.is-timer-alt` 重置，寒霜/号角/空盘切 `.is-timer-paused` 暂停，静置零 DOM 写入）。
 - `#level-toast`：作为顶部走廊唯一通知横幅（并保留与右侧 `#combo-burst` 的水平间距），播报达标即刻过波（含速通时间奖励与可选 `回血 +1 心` 后缀）、`quota-miss`、全部 6 种技能触发（`skill-freeze` / `skill-vortex` / `skill-magnet` / `skill-rush` / `skill-guard` / `skill-cannon`）、`shield-block` 与受伤提示（`empty-miss` 静默无弹窗）；`极速！` / `破盔！` / `殉爆！` 改为孔位正上方的局部 Canvas 浮字，不再与顶部横幅重叠。
-- `#play-hint`：位于底部安全区原位，文案 `点击爵士羊与金毛羊冲波，躲开炸弹羊，点奇物放绝招！`（首次准确命中或结束时隐藏）。
-- `#gameover-modal`：仅在 `phase === 'gameover'` 时显示（`.is-visible`、`aria-hidden="false"`），展示 `#gameover-reason`（`点中炸弹羊！` / `本波未达标！`）、`#gameover-rank`（带 `data-rank-id`）、`#gameover-score`、`#gameover-new-best`、`#gameover-best`、`#gameover-wave`、`#gameover-max-combo`、`#gameover-popped`（`击破 N · 技能 M`）、真实差距条 `.gameover-gap`（由 `resolveGameOverGap()` 驱动，超时显示本波进度，触雷显示距历史最佳或下一段位分差）与 `#restart-button`（`再来一局`）。
-- 关键 DOM id：`#loading-screen`、`#hud`、`#wave-card`、`#wave-value`、`#timer-value`、`#wave-quota`、`#wave-progress-fill`、`#hearts-display`、`#shield-badge`、`#score-card`、`#score-value`、`#best-value`、`#active-buffs`、`#level-toast`、`#combo-burst`、`#play-hint`、`#gameover-modal`、`#gameover-reason`、`#gameover-rank`、`#gameover-score`、`#gameover-new-best`、`#gameover-best`、`#gameover-wave`、`#gameover-max-combo`、`#gameover-popped`、`#restart-button`、`#live-region`。
+- `#gameover-modal`：仅在 `phase === 'gameover'` 时显示（`.is-visible`、`aria-hidden="false"`），展示 `#gameover-reason`（`点中炸弹羊！` / `本波未达标！`）、`#gameover-rank`（带 `data-rank-id`）、`#gameover-medal`、`#gameover-score`、`#gameover-new-best`、`#gameover-best`、`#gameover-wave`、`#gameover-max-combo`、`#gameover-popped`（`击破 N · 技能 M`）、真实差距条 `.gameover-gap`（由 `resolveGameOverGap()` 驱动，超时显示本波进度，触雷显示距历史最佳或下一段位分差）、`#restart-button`（`再来一局`）、`#gameover-rank-button`（`查看榜单`）与按 Toy 宿主分享能力条件显示的 `#gameover-share-button`（`分享战绩`）。
+- `#leaderboard-modal`：剧场榜弹窗（标题「剧场榜」，仅在非 `playing` 阶段打开，`playing` 期间严格保持关闭且**零 DOM 写入**），内含 `#leaderboard-title`、`#leaderboard-close`、`#leaderboard-tab-all`（总榜）、`#leaderboard-tab-week`（周榜）、`#leaderboard-refresh`、`#leaderboard-status`、`#leaderboard-list` 与 `#leaderboard-me`，经 `toyBridge.getLeaderboard()` 读取 Toy 榜单（非 Toy 宿主优雅降级提示）。
+- **安全区适配**：`src/styles.css` 定义 `--safe-{top,right,bottom,left}` 合并 `env(safe-area-inset-*)` 与 Toy 容器下发的 `--toy-safe-*`，确保 HUD、连击、蓄能仪与弹窗在刘海屏与 B 站 Toy 沉浸容器中不遮挡。
+- 关键 DOM id：`#loading-screen`、`#hud`、`#wave-card`、`#wave-value`、`#timer-value`、`#wave-quota`、`#wave-progress-fill`、`#hearts-display`、`#shield-badge`、`#score-card`、`#score-value`、`#best-value`、`#active-buffs`、`#charge-meter`、`#charge-fill`、`#charge-value`、`#charge-burst-tag`、`#level-toast`、`#combo-burst`、`#start-overlay`、`#start-title`、`#start-button`、`#start-rank-button`、`#gameover-modal`、`#gameover-reason`、`#gameover-rank`、`#gameover-medal`、`#gameover-score`、`#gameover-new-best`、`#gameover-best`、`#gameover-wave`、`#gameover-max-combo`、`#gameover-popped`、`#restart-button`、`#gameover-rank-button`、`#gameover-share-button`、`#leaderboard-modal`、`#leaderboard-title`、`#leaderboard-close`、`#leaderboard-tab-all`、`#leaderboard-tab-week`、`#leaderboard-refresh`、`#leaderboard-status`、`#leaderboard-list`、`#leaderboard-me`、`#live-region`。
 
-## 7. 分层预加载与 `public/sw.js`
+## 7. 分层预加载、Toy 构建与平台资产
 
-- `GAME_RESOURCES`（首屏关键资源，共 **44** 项：28 张 WebP + 16 个非 BGM WAV，移除 `art/ui/buff-panel.webp`，新增 `art/ui/charge-bar-frame.webp` 与 `art/ui/start-panel.webp`）。
-- `DEFERRED_RESOURCES`（后台加载，共 **1** 项：`audio/stage-lambs-bgm.wav`，**`2,457,644` 字节** / `2,400.0` KiB，16 小节 150 BPM 24kHz 立体声 1930s 百老汇大乐队摇摆爵士 BGM）。
-- `public/art/` 共 **30** 文件（28 WebP + 2 PNG）；`public/audio/` 共 **17** 个 WAV（16 首屏音效含 `bomb-boom.wav` 与 `item-cannon.wav` + 1 BGM，由 `scripts/generate-audio.mjs` + `scripts/audio/` 经 `FluidR3_GM.sf2` + `fluidsynth` + 卡通拟音 DSP + `ffmpeg` 剧场母带确定性生成）。
-- `public/sw.js`：缓存名 **`stage-lambs-cache-v4`**；`CORE_ASSETS` 与运行产物 1:1 对齐，共 **67** 项（2 入口 + 18 JS/CSS + 28 WebP + 2 PNG + 17 WAV）。
+- `GAME_RESOURCES`（首屏关键资源，共 **44** 项：28 张 WebP + 16 个非 BGM WAV，均经 `src/assetUrl.js` 的 `resolveAssetUrl()` 解析）。
+- `DEFERRED_RESOURCES`（后台加载，共 **1** 项：`audio/stage-lambs-bgm.wav`，**`2,457,644` 字节** / `2,400.0` KiB，16 小节 150 BPM 24kHz 立体声 1930s 复古剧场摇摆爵士 BGM）。
+- `public/art/` 共 **29** 文件（28 WebP + 1 PNG `icon-192.png`）；`public/audio/` 共 **17** 个 WAV（16 首屏音效含 `bomb-boom.wav` 与 `item-cannon.wav` + 1 BGM，由 `scripts/generate-audio.mjs` + `scripts/audio/` 经 `FluidR3_GM.sf2` + `fluidsynth` + 卡通拟音 DSP + `ffmpeg` 剧场母带确定性生成）。
+- Toy 发布元数据资产位于 `public/` 与 `dist/` 之外的 `toy-assets/`：`toy-assets/icon.png`（512×512 PNG），4:3 封面图 `toy-assets/poster.png` 由用户单独提供。
+- 生产构建由 `scripts/build.mjs` 执行 4 阶段内容哈希打包并向 `src/assetUrl.js` 注入 `ASSET_MANIFEST`，重写 `index.html`（`< 1 MB` 且零根相对路径），适配 `/toy/<slug>/` 子路径；独立 PWA 文件已移除。
 
 ## 8. 自动化接口（exact 5 globals）
 
@@ -226,12 +231,13 @@ window.selectBubble(index)   // 按 0..23 下标点击孔位
 
 ```bash
 npm test
-npm run build
+npm run build && npm run toy:check
 npm audit --omit=dev
-npm run preview -- --port 4174
-GAME_URL=http://127.0.0.1:4174 node scripts/e2e-production.mjs
-BROWSER=firefox GAME_URL=http://127.0.0.1:4174 node scripts/e2e-production.mjs
-BROWSER=webkit GAME_URL=http://127.0.0.1:4174 node scripts/e2e-production.mjs
-GAME_URL=http://127.0.0.1:4174 node scripts/e2e-loading-first-frame.mjs
-PERF_ASSERT=1 GAME_URL=http://127.0.0.1:4174 node scripts/perf-mobile.mjs
+npm run preview:toy
+GAME_URL=http://127.0.0.1:4174/toy/stage-lambs/index.html node scripts/e2e-loading-first-frame.mjs
+GAME_URL=http://127.0.0.1:4174/toy/stage-lambs/index.html node scripts/e2e-production.mjs
+BROWSER=firefox GAME_URL=http://127.0.0.1:4174/toy/stage-lambs/index.html node scripts/e2e-production.mjs
+BROWSER=webkit GAME_URL=http://127.0.0.1:4174/toy/stage-lambs/index.html node scripts/e2e-production.mjs
+GAME_URL=http://127.0.0.1:4174/toy/stage-lambs/index.html node scripts/e2e-toy.mjs
+PERF_ASSERT=1 GAME_URL=http://127.0.0.1:4174/toy/stage-lambs/index.html node scripts/perf-mobile.mjs
 ```

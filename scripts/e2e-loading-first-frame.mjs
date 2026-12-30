@@ -31,7 +31,15 @@ try {
     releaseScript = resolve;
   });
 
-  await page.route('**/src/main.js', async (route) => {
+  await page.route('https://s1.hdslb.com/bfs/seed/toy/app/sdk/toy-sdk.js', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/javascript',
+      body: '',
+    });
+  });
+
+  await page.route(/\/src\/main(?:\.[a-f0-9]+)?\.js(?:\?.*)?$/, async (route) => {
     mainScriptIntercepted = true;
     resolveScriptRequested();
     await scriptGate;
@@ -42,9 +50,9 @@ try {
   await page.locator('#game-shell').waitFor({ state: 'attached', timeout: 10000 });
   await Promise.race([
     scriptRequested,
-    new Promise((_, reject) => setTimeout(() => reject(new Error('等待拦截 **/src/main.js 超时')), 5000)),
+    new Promise((_, reject) => setTimeout(() => reject(new Error('等待拦截 main.js 入口脚本超时')), 5000)),
   ]);
-  assert.equal(mainScriptIntercepted, true, '必须实际拦截到 **/src/main.js 请求');
+  assert.equal(mainScriptIntercepted, true, '必须实际拦截到 main.js 入口脚本请求');
 
   await page.addStyleTag({ content: '* { animation: none !important; transition: none !important; }' });
   await page.waitForTimeout(100);

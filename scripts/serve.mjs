@@ -26,6 +26,7 @@ const MIME_TYPES = {
 let host = '0.0.0.0';
 let port;
 let dist = false;
+let base = '/';
 
 const args = process.argv.slice(2);
 for (let index = 0; index < args.length; index += 1) {
@@ -42,6 +43,10 @@ for (let index = 0; index < args.length; index += 1) {
   } else if (arg.startsWith('--host=')) {
     host = arg.slice('--host='.length);
     if (!host) throw new Error('Missing value for --host');
+  } else if (arg === '--base') {
+    base = normalizeBase(args[++index]);
+  } else if (arg.startsWith('--base=')) {
+    base = normalizeBase(arg.slice('--base='.length));
   } else {
     throw new Error(`Unknown argument: ${arg}`);
   }
@@ -53,13 +58,21 @@ function parsePort(value) {
   if (!Number.isInteger(parsed) || parsed < 1 || parsed > 65535) throw new Error(`Invalid port: ${value}`);
   return parsed;
 }
+
+function normalizeBase(value) {
+  if (!value) throw new Error('Missing value for --base');
+  let normalized = value.trim();
+  if (!normalized) throw new Error('Missing value for --base');
+  if (!normalized.startsWith('/')) normalized = `/${normalized}`;
+  if (!normalized.endsWith('/')) normalized = `${normalized}/`;
+  return normalized.replace(/\/{2,}/g, '/');
+}
+
 const listenPort = port ?? (dist ? 4173 : 5173);
+const baseNoTrailing = base === '/' ? '' : base.slice(0, -1);
 
 function isPublicAsset(pathname) {
-  return pathname === '/manifest.webmanifest'
-    || pathname === '/sw.js'
-    || pathname.startsWith('/art/')
-    || pathname.startsWith('/audio/');
+  return pathname.startsWith('/art/') || pathname.startsWith('/audio/');
 }
 
 function isDevAsset(pathname) {
@@ -81,7 +94,17 @@ async function resolveFile(requestUrl) {
   }
   if (pathname.includes('\0')) return null;
   if (pathname.split('/').some((segment) => segment === '..')) return null;
-  if (pathname === '/') pathname = '/index.html';
+  if (base !== '/') {
+    if (pathname === baseNoTrailing || pathname === base) {
+      pathname = '/index.html';
+    } else if (pathname.startsWith(base)) {
+      pathname = `/${pathname.slice(base.length)}`;
+    } else {
+      return null;
+    }
+  } else if (pathname === '/') {
+    pathname = '/index.html';
+  }
 
   if (!dist && !isDevAsset(pathname)) return null;
   const baseRoot = dist ? DIST_ROOT : isPublicAsset(pathname) ? PUBLIC_ROOT : PROJECT_ROOT;
@@ -132,5 +155,5 @@ server.on('error', (error) => {
 
 server.listen(listenPort, host, () => {
   const mode = dist ? 'preview' : 'dev';
-  console.log(`Stage Lambs ${mode} server listening on http://${host}:${listenPort}`);
+  console.log(`Stage Lambs ${mode} server listening on http://${host}:${listenPort}${base}`);
 });

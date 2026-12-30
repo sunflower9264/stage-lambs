@@ -455,3 +455,46 @@ test('GameController 快照同步蓄能仪字段与满蓄齐发事件且在下�
   controller.tick(STATE_TICK_MS, true);
   assert.equal(controller.getSnapshot().lastSkillBurst, null);
 });
+
+test('mergeExternalRecords 按最大值合并外部云存档并触发 onRecordsPersist 检查点回调', () => {
+  const storage = createMemoryStorage({
+    [BEST_SCORE_KEY]: JSON.stringify({ bestScore: 100, bestWave: 2 }),
+  });
+  const ls = installGlobal('localStorage', storage);
+  const persistedEvents = [];
+
+  try {
+    const controller = new GameController(fixedRandom, {
+      onRecordsPersist: (record) => persistedEvents.push(record),
+    });
+    const updates = [];
+    controller.subscribe((u) => updates.push(u));
+    updates.length = 0;
+
+    // Lower external record is ignored
+    assert.equal(controller.mergeExternalRecords({ bestScore: 50, bestWave: 1 }), false);
+    assert.equal(updates.length, 0);
+
+    // Higher external record merges without marking idle run as isNewBest
+    assert.equal(controller.mergeExternalRecords({ bestScore: 500, bestWave: 4 }), true);
+    assert.equal(controller.getSnapshot().bestScore, 500);
+    assert.equal(controller.getSnapshot().bestWave, 4);
+    assert.equal(controller.getSnapshot().isNewBest, false);
+    assert.equal(updates.length, 1);
+    assert.equal(JSON.parse(storage.getItem(BEST_SCORE_KEY)).bestScore, 500);
+
+    // Single pop does not call onRecordsPersist; restart checkpoint flushes once
+    controller.start();
+    controller.session.score = 600;
+    const first = controller.getSnapshot().activeIndices[0];
+    controller.select(first);
+    assert.equal(persistedEvents.length, 0);
+
+    controller.restart();
+    assert.equal(persistedEvents.length, 1);
+    assert.equal(persistedEvents[0].bestScore, controller.getSnapshot().bestScore);
+    assert.equal(persistedEvents[0].bestWave, 4);
+  } finally {
+    ls.restore();
+  }
+});

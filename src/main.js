@@ -1,15 +1,40 @@
+import { resolveAssetUrl } from './assetUrl.js';
 import { AudioEngine } from './game/audio/AudioEngine.js';
 import { GameController } from './game/core/GameController.js';
 import { createSeededRandom } from './game/core/level.js';
 import { applyCinemaPresetToShell, resolveCinemaPreset } from './game/render/cinemaFilter.js';
 import { GameScene } from './game/render/GameScene.js';
+import { createToyBridge } from './platform/toyBridge.js';
 import { AppUI } from './ui/AppUI.js';
 
 const seed = Number(new URLSearchParams(window.location.search).get('seed'));
 const cinemaPreset = resolveCinemaPreset(window.location.search);
-applyCinemaPresetToShell(requireElement('game-shell'), cinemaPreset);
-const controller = new GameController(Number.isFinite(seed) && seed > 0 ? createSeededRandom(seed) : undefined);
-const appUI = new AppUI(controller, requireElement('ui-layer'));
+const shellElement = requireElement('game-shell');
+applyCinemaPresetToShell(shellElement, cinemaPreset);
+
+const toyBridge = createToyBridge();
+const controller = new GameController(
+  Number.isFinite(seed) && seed > 0 ? createSeededRandom(seed) : undefined,
+  {
+    onRecordsPersist: (record) => {
+      void toyBridge.saveCloudRecord(record);
+    },
+  },
+);
+const appUI = new AppUI(controller, requireElement('ui-layer'), {
+  onLoadLeaderboard: (opts) => toyBridge.getLeaderboard(opts),
+  onShareResult: (payload) => toyBridge.shareResult(payload),
+});
+
+controller.subscribe(({ snapshot, effect }) => {
+  if (effect === 'game-over' && snapshot.score > 0) {
+    void toyBridge.submitScore({
+      score: snapshot.score,
+      wave: snapshot.wave,
+      rankLabel: snapshot.rank?.label ?? '',
+    });
+  }
+});
 
 const GAME_RESOURCES = [
   'art/bg/stage-bg.webp',
@@ -71,20 +96,62 @@ const preventDefault = (event) => event.preventDefault();
 document.addEventListener('contextmenu', preventDefault);
 document.addEventListener('selectstart', preventDefault);
 document.addEventListener('dragstart', preventDefault);
-window.addEventListener('pointerdown', () => audio.unlock(), { capture: true });
+const unlockAudio = () => audio.unlock();
+window.addEventListener('pointerdown', unlockAudio, { capture: true });
+window.addEventListener('touchend', unlockAudio, { capture: true });
+window.addEventListener('click', unlockAudio, { capture: true });
+window.addEventListener('keydown', unlockAudio, { capture: true });
 
 void bootGame();
+void initToyPlatform();
 
 async function loadResource(resource) {
+  const url = resolveAssetUrl(resource);
   if (resource.startsWith('audio/')) {
-    const response = await fetch(resource, { cache: 'force-cache' });
+    const response = await fetch(url, { cache: 'force-cache' });
     if (!response.ok) throw new Error(`${response.status} ${response.statusText}`);
     audio.storeBuffer(audioKeyFor(resource), await response.arrayBuffer());
     return;
   }
-  const image = await loadImage(resource);
+  const image = await loadImage(url);
   if (isCanvasImageResource(resource)) {
     images.set(imageKeyFor(resource), image);
+  }
+}
+
+function applyToySafeArea(safeArea) {
+  if (!safeArea) return;
+  shellElement.style.setProperty('--toy-safe-top', `${safeArea.top}px`);
+  shellElement.style.setProperty('--toy-safe-right', `${safeArea.right}px`);
+  shellElement.style.setProperty('--toy-safe-bottom', `${safeArea.bottom}px`);
+  shellElement.style.setProperty('--toy-safe-left', `${safeArea.left}px`);
+}
+
+async function initToyPlatform() {
+  if (!toyBridge.isAvailable()) return;
+
+  void toyBridge.initContainer({ onSafeAreaChange: applyToySafeArea });
+  void toyBridge.onPageClose(() => {
+    audio.stopMusic();
+    controller.flushStoredRecords();
+  });
+
+  const shareSupported = await toyBridge.checkShareSupport();
+  appUI.setShareAvailable(shareSupported);
+
+  const cloudRecord = await toyBridge.loadCloudRecord();
+  if (cloudRecord) {
+    controller.mergeExternalRecords(cloudRecord);
+  }
+  const current = controller.getSnapshot();
+  if (
+    current.bestScore > (cloudRecord?.bestScore ?? 0)
+    || current.bestWave > (cloudRecord?.bestWave ?? 0)
+  ) {
+    void toyBridge.saveCloudRecord({
+      bestScore: current.bestScore,
+      bestWave: current.bestWave,
+    });
   }
 }
 
@@ -218,13 +285,10 @@ window.startGame = () => controller.start();
 window.restartGame = () => controller.restart();
 window.selectBubble = (index) => controller.select(index);
 
-if (location.protocol === 'https:' && 'serviceWorker' in navigator) {
-  const registerServiceWorker = () => navigator.serviceWorker.register('./sw.js').catch(() => undefined);
-  if (document.readyState === 'complete') registerServiceWorker();
-  else window.addEventListener('load', registerServiceWorker, { once: true });
-}
-
 document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    controller.flushStoredRecords();
+  }
   if (scene) {
     scene.syncAudio();
     return;
@@ -233,6 +297,7 @@ document.addEventListener('visibilitychange', () => {
 });
 
 window.addEventListener('pagehide', () => {
+  controller.flushStoredRecords();
   audio.stopMusic();
 });
 

@@ -61,8 +61,11 @@ export class GameController {
   cachedMatchMediaFn = null;
   reducedMotionQuery = null;
 
-  constructor(random) {
+  constructor(random, options = {}) {
     this.session = new GameSession(random);
+    this.onRecordsPersist = typeof options?.onRecordsPersist === 'function'
+      ? options.onRecordsPersist
+      : null;
     const stored = readStoredRecords();
     this.bestScore = stored.bestScore;
     this.bestWave = stored.bestWave;
@@ -123,6 +126,26 @@ export class GameController {
     if (!this.recordsDirty) return;
     writeStoredRecords(this.bestScore, this.bestWave);
     this.recordsDirty = false;
+    try {
+      this.onRecordsPersist?.({ bestScore: this.bestScore, bestWave: this.bestWave });
+    } catch {
+    }
+  }
+
+  mergeExternalRecords({ bestScore = 0, bestWave = 0 } = {}) {
+    const nextBestScore = Math.max(this.bestScore, nonNegInt(bestScore));
+    const nextBestWave = Math.max(this.bestWave, nonNegInt(bestWave));
+    if (nextBestScore === this.bestScore && nextBestWave === this.bestWave) return false;
+    this.bestScore = nextBestScore;
+    this.bestWave = nextBestWave;
+    if (this.session.phase === 'idle') {
+      this.runBaselineBestScore = this.bestScore;
+      this.isNewBest = false;
+    }
+    writeStoredRecords(this.bestScore, this.bestWave);
+    const enriched = { snapshot: this.getSnapshot(), effect: 'none' };
+    for (const listener of this.listeners) listener(enriched);
+    return true;
   }
 
   syncBestRecords(snapshot) {

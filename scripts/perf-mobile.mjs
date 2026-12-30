@@ -46,6 +46,14 @@ try {
     errors.push(`requestfailed: ${request.method()} ${request.url()} (${request.failure()?.errorText ?? 'unknown'})`);
   });
 
+  await page.route('https://s1.hdslb.com/bfs/seed/toy/app/sdk/toy-sdk.js', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/javascript',
+      body: '',
+    });
+  });
+
   await page.addInitScript(() => {
     window.__renderDrawCalls = 0;
     const prototype = window.CanvasRenderingContext2D?.prototype;

@@ -11,8 +11,5 @@ output/
 
 # Raw/intermediate art pipeline assets & local scripts
 art-src/
-scripts/__pycache__/
-scripts/douyin-cli
-
-# Project-local Douyin interact bridge CLI and state
-.douyin-interact-bridge/
+__pycache__/
+.DS_Store

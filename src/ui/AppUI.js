@@ -1,3 +1,4 @@
+import { resolveAssetUrl } from '../assetUrl.js';
 import {
   MAX_HEARTS,
   RANKS,
@@ -317,7 +318,7 @@ export function resolveGameOverGap(snapshot) {
   }
 
   return {
-    label: isNewBest ? '百老汇王者 · 刷新历史最佳！' : '百老汇王者 · 登顶全场',
+    label: isNewBest ? '剧场王者 · 刷新历史最佳！' : '剧场王者 · 登顶全场',
     ratio: 1,
     tone: 'king',
   };
@@ -383,9 +384,15 @@ export function resolveChargeMeterState(snapshot, canShow = true) {
 }
 
 export class AppUI {
-  constructor(controller, root) {
+  constructor(controller, root, options = {}) {
     this.controller = controller;
     this.root = root;
+    this.onLoadLeaderboard = typeof options?.onLoadLeaderboard === 'function'
+      ? options.onLoadLeaderboard
+      : null;
+    this.onShareResult = typeof options?.onShareResult === 'function'
+      ? options.onShareResult
+      : null;
     this.loadingStartedAt = performance.now();
     this.loadingProgress = 0;
     this.loadingCompletionTimer = undefined;
@@ -420,6 +427,10 @@ export class AppUI {
     this.elements = new Map();
     this.cachedMatchMediaFn = null;
     this.reducedMotionQuery = null;
+    this.leaderboardOpen = false;
+    this.leaderboardPeriod = 'all';
+    this.leaderboardToken = 0;
+    this.shareAvailable = false;
     this.abortController = new AbortController();
 
     this.root.parentElement?.querySelector(':scope > #loading-screen')?.remove();
@@ -429,7 +440,224 @@ export class AppUI {
     this.chargeFx = new ChargeBarParticles(this.root.querySelector('.charge-fx-canvas'));
     this.bindModalOverlay('#start-overlay', '#start-button', 'idle', () => this.controller.start());
     this.bindModalOverlay('#gameover-modal', '#restart-button', 'gameover', () => this.controller.restart());
+    this.bindToyActions();
     this.unsubscribe = this.controller.subscribe((update) => this.sync(update));
+  }
+
+  setShareAvailable(available) {
+    const next = Boolean(available);
+    if (next === this.shareAvailable) return;
+    this.shareAvailable = next;
+    const shareButton = this.get('#gameover-share-button');
+    this.toggleClass(shareButton, 'is-visible', next);
+    this.attribute(shareButton, 'aria-hidden', String(!next));
+  }
+
+  bindToyActions() {
+    const { signal } = this.abortController;
+    const openFromStart = (event) => {
+      event.stopPropagation();
+      this.openLeaderboard();
+    };
+    this.get('#start-rank-button').addEventListener('click', openFromStart, { signal });
+    this.get('#gameover-rank-button').addEventListener('click', openFromStart, { signal });
+
+    this.get('#gameover-share-button').addEventListener('click', (event) => {
+      event.stopPropagation();
+      const snapshot = this.latestSnapshot ?? this.controller.getSnapshot();
+      void this.onShareResult?.({
+        score: snapshot.score ?? 0,
+        wave: snapshot.wave ?? 1,
+        rankLabel: snapshot.rank?.label ?? '',
+      });
+    }, { signal });
+
+    const modal = this.get('#leaderboard-modal');
+    const stopPropagation = (event) => event.stopPropagation();
+    modal.addEventListener('pointerdown', stopPropagation, { signal });
+    modal.addEventListener('pointermove', stopPropagation, { signal });
+    modal.addEventListener('pointerup', stopPropagation, { signal });
+    modal.addEventListener('click', (event) => {
+      event.stopPropagation();
+      if (event.target === modal) this.closeLeaderboard();
+    }, { signal });
+
+    this.get('#leaderboard-close').addEventListener('click', (event) => {
+      event.stopPropagation();
+      this.closeLeaderboard();
+    }, { signal });
+
+    this.get('#leaderboard-tab-all').addEventListener('click', (event) => {
+      event.stopPropagation();
+      this.selectLeaderboardPeriod('all');
+    }, { signal });
+
+    this.get('#leaderboard-tab-week').addEventListener('click', (event) => {
+      event.stopPropagation();
+      this.selectLeaderboardPeriod('week');
+    }, { signal });
+
+    this.get('#leaderboard-refresh').addEventListener('click', (event) => {
+      event.stopPropagation();
+      void this.fetchLeaderboard(this.leaderboardPeriod, true);
+    }, { signal });
+
+    window.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && this.leaderboardOpen) {
+        this.closeLeaderboard();
+      }
+    }, { signal });
+  }
+
+  openLeaderboard() {
+    if (this.latestSnapshot?.phase === 'playing') return;
+    this.leaderboardOpen = true;
+    const modal = this.get('#leaderboard-modal');
+    this.toggleClass(modal, 'is-visible', true);
+    this.attribute(modal, 'aria-hidden', 'false');
+    this.syncLeaderboardTabs();
+    void this.fetchLeaderboard(this.leaderboardPeriod, false);
+    this.get('#leaderboard-close')?.focus?.({ preventScroll: true });
+  }
+
+  closeLeaderboard() {
+    if (!this.leaderboardOpen) return;
+    this.leaderboardOpen = false;
+    this.leaderboardToken += 1;
+    const modal = this.get('#leaderboard-modal');
+    if (typeof document !== 'undefined' && modal.contains(document.activeElement)) {
+      document.activeElement.blur?.();
+    }
+    this.toggleClass(modal, 'is-visible', false);
+    this.attribute(modal, 'aria-hidden', 'true');
+  }
+
+  selectLeaderboardPeriod(period) {
+    if (period !== 'all' && period !== 'week') return;
+    if (this.leaderboardPeriod === period) return;
+    this.leaderboardPeriod = period;
+    this.syncLeaderboardTabs();
+    void this.fetchLeaderboard(period, false);
+  }
+
+  syncLeaderboardTabs() {
+    const allTab = this.get('#leaderboard-tab-all');
+    const weekTab = this.get('#leaderboard-tab-week');
+    const isAll = this.leaderboardPeriod === 'all';
+    this.toggleClass(allTab, 'is-active', isAll);
+    this.toggleClass(weekTab, 'is-active', !isAll);
+    this.attribute(allTab, 'aria-selected', String(isAll));
+    this.attribute(weekTab, 'aria-selected', String(!isAll));
+  }
+
+  async fetchLeaderboard(period, forceRefresh) {
+    const token = ++this.leaderboardToken;
+    const statusEl = this.get('#leaderboard-status');
+    const listEl = this.get('#leaderboard-list');
+    const meEl = this.get('#leaderboard-me');
+
+    if (!this.onLoadLeaderboard) {
+      statusEl.textContent = '请在 B站 Toy 环境查看全站排行榜';
+      listEl.replaceChildren();
+      meEl.textContent = this.formatLocalBestFooter();
+      return;
+    }
+
+    statusEl.textContent = '正在加载榜单...';
+    const result = await this.onLoadLeaderboard({ period, forceRefresh });
+    if (token !== this.leaderboardToken || !this.leaderboardOpen) return;
+
+    if (result?.status === 'unavailable') {
+      statusEl.textContent = '请在 B站 Toy 环境查看全站排行榜';
+      listEl.replaceChildren();
+      meEl.textContent = this.formatLocalBestFooter();
+      return;
+    }
+
+    if (result?.status === 'preview') {
+      statusEl.textContent = '预览模式暂不支持排行榜，作品上线后自动开启';
+      listEl.replaceChildren();
+      meEl.textContent = this.formatLocalBestFooter();
+      return;
+    }
+
+    if (result?.status === 'rate_limited') {
+      statusEl.textContent = '请求过于频繁，请稍后再试（307044）';
+      this.renderLeaderboardEntries(listEl, result.list ?? []);
+      this.renderMyRankFooter(meEl, result.myRank);
+      return;
+    }
+
+    if (!result?.ok) {
+      statusEl.textContent = '榜单加载失败，请稍后重试';
+      this.renderLeaderboardEntries(listEl, result?.list ?? []);
+      this.renderMyRankFooter(meEl, result?.myRank ?? null);
+      return;
+    }
+
+    if (result.cooldownRemainingMs > 0) {
+      const sec = Math.max(1, Math.ceil(result.cooldownRemainingMs / 1000));
+      statusEl.textContent = `已展示最新缓存（${sec}s 后可再次刷新）`;
+    } else if ((result.list?.length ?? 0) === 0) {
+      statusEl.textContent = '暂无上榜记录，快来拿下首杀！';
+    } else {
+      statusEl.textContent = period === 'week' ? '本周剧场前 20 名' : '全站剧场前 20 名';
+    }
+
+    this.renderLeaderboardEntries(listEl, result.list ?? []);
+    this.renderMyRankFooter(meEl, result.myRank);
+  }
+
+  formatLocalBestFooter() {
+    const snap = this.latestSnapshot ?? this.controller.getSnapshot();
+    const bestScore = Math.max(0, Math.floor(snap?.bestScore ?? 0));
+    const bestWave = Math.max(1, Math.floor(snap?.bestWave ?? 1));
+    return bestScore > 0
+      ? `本机最佳：${bestScore} 分 · 第 ${bestWave} 波`
+      : '本机暂无纪录，开一局试试吧';
+  }
+
+  renderLeaderboardEntries(listEl, entries) {
+    const frag = document.createDocumentFragment();
+    for (const entry of entries) {
+      const li = document.createElement('li');
+      li.className = entry.isSelf ? 'leaderboard-row is-self' : 'leaderboard-row';
+
+      const rankSpan = document.createElement('span');
+      rankSpan.className = 'leaderboard-rank';
+      rankSpan.dataset.rank = String(entry.rank);
+      rankSpan.textContent = `#${entry.rank}`;
+
+      const userWrap = document.createElement('div');
+      userWrap.className = 'leaderboard-user';
+      const nameEl = document.createElement('strong');
+      nameEl.className = 'leaderboard-name';
+      nameEl.textContent = entry.nickname;
+      userWrap.append(nameEl);
+      if (entry.scoreNote) {
+        const noteEl = document.createElement('small');
+        noteEl.className = 'leaderboard-note';
+        noteEl.textContent = entry.scoreNote;
+        userWrap.append(noteEl);
+      }
+
+      const scoreEl = document.createElement('strong');
+      scoreEl.className = 'leaderboard-score';
+      scoreEl.textContent = String(entry.score);
+
+      li.append(rankSpan, userWrap, scoreEl);
+      frag.append(li);
+    }
+    listEl.replaceChildren(frag);
+  }
+
+  renderMyRankFooter(meEl, myRank) {
+    if (myRank && myRank.rank > 0) {
+      const note = myRank.scoreNote ? ` · ${myRank.scoreNote}` : '';
+      meEl.textContent = `我的排名：第 ${myRank.rank} 名 · ${myRank.score} 分${note}`;
+    } else {
+      meEl.textContent = `我的排名：暂未上榜（${this.formatLocalBestFooter()}）`;
+    }
   }
 
   prefersReducedMotion() {
@@ -466,6 +694,7 @@ export class AppUI {
     const { snapshot, effect } = update;
 
     if (effect === 'start') {
+      if (this.leaderboardOpen) this.closeLeaderboard();
       this.lastWaveKey = '';
       this.lastWaveQuotaKey = '';
       this.lastTimerSec = -1;
@@ -651,9 +880,7 @@ export class AppUI {
 
   syncStartOverlay(snapshot) {
     const isVisible = Boolean(this.resourcesReady && snapshot?.phase === 'idle');
-    const bestScore = Math.max(0, Math.floor(snapshot?.bestScore ?? 0));
-    const bestWave = Math.max(1, Math.floor(snapshot?.bestWave ?? 1));
-    const key = isVisible ? `1|${bestScore}|${bestWave}` : '0';
+    const key = isVisible ? '1' : '0';
     if (key === this.lastStartOverlayKey) return;
     this.lastStartOverlayKey = key;
 
@@ -668,13 +895,6 @@ export class AppUI {
     this.attribute(overlay, 'aria-hidden', String(!isVisible));
 
     if (!isVisible) return;
-
-    const bestEl = this.get('#start-best');
-    const hasBest = bestScore > 0;
-    this.toggleClass(bestEl, 'is-visible', hasBest);
-    this.attribute(bestEl, 'aria-hidden', String(!hasBest));
-    const bestText = hasBest ? `历史最佳 ${bestScore} · 第 ${bestWave} 波` : '';
-    if (bestEl.textContent !== bestText) bestEl.textContent = bestText;
 
     if (!wasVisible) {
       this.get('#start-button')?.focus?.({ preventScroll: true });
@@ -1035,14 +1255,13 @@ export class AppUI {
     const buffPills = TIMED_SKILL_IDS.map((id) => {
       const skill = BOARD_SKILLS[id];
       const initialSec = Math.max(1, Math.floor((skill.durationMs ?? 0) / 1000));
-      return `<div class="active-buff-pill" data-buff-id="${id}" aria-hidden="true"><img src="art/${skill.icon}.webp" alt="" draggable="false"><span>${skill.shortLabel} ${initialSec}s</span></div>`;
+      return `<div class="active-buff-pill" data-buff-id="${id}" aria-hidden="true"><img src="${resolveAssetUrl(`art/${skill.icon}.webp`)}" alt="" draggable="false"><span>${skill.shortLabel} ${initialSec}s</span></div>`;
     }).join('');
 
     return `
       <section id="loading-screen" class="loading-screen is-visible" aria-label="正在加载游戏资源" aria-live="polite">
-        <div class="loading-brand" role="img" aria-label="戏羊羊 STAGE LAMBS">
+        <div class="loading-brand" role="img" aria-label="戏羊羊">
           <h1 class="loading-brand-title">戏羊羊</h1>
-          <span class="loading-brand-subtitle">STAGE LAMBS</span>
         </div>
         <div id="loading-progress" class="loading-progress-wrap" role="progressbar" aria-label="游戏资源加载进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
           <div class="loading-progress-bubbles" aria-hidden="true">
@@ -1110,9 +1329,8 @@ export class AppUI {
       <section id="start-overlay" class="start-overlay" role="dialog" aria-modal="true" aria-labelledby="start-title" aria-hidden="true">
         <div class="start-card">
           <h2 id="start-title" class="start-title">戏羊羊</h2>
-          <span class="start-subtitle">STAGE LAMBS</span>
-          <p id="start-best" class="start-best" aria-hidden="true"></p>
-          <button type="button" id="start-button" class="start-button">点击开始游戏</button>
+          <button type="button" id="start-button" class="start-button">开始游戏</button>
+          <button type="button" id="start-rank-button" class="start-rank-button">剧场榜</button>
         </div>
       </section>
 
@@ -1150,6 +1368,29 @@ export class AppUI {
             </div>
           </div>
           <button type="button" id="restart-button" class="restart-button">再来一局</button>
+          <div class="gameover-secondary-actions">
+            <button type="button" id="gameover-rank-button" class="gameover-rank-button">剧场榜</button>
+            <button type="button" id="gameover-share-button" class="gameover-share-button" aria-hidden="true">分享战绩</button>
+          </div>
+        </div>
+      </section>
+
+      <section id="leaderboard-modal" class="leaderboard-modal" role="dialog" aria-modal="true" aria-labelledby="leaderboard-title" aria-hidden="true">
+        <div class="leaderboard-card">
+          <div class="leaderboard-head">
+            <h2 id="leaderboard-title" class="leaderboard-title">剧场榜</h2>
+            <button type="button" id="leaderboard-close" class="leaderboard-close" aria-label="关闭排行榜">×</button>
+          </div>
+          <div class="leaderboard-toolbar">
+            <div class="leaderboard-tabs" role="tablist" aria-label="榜单周期">
+              <button type="button" id="leaderboard-tab-all" class="leaderboard-tab is-active" role="tab" aria-selected="true">总榜</button>
+              <button type="button" id="leaderboard-tab-week" class="leaderboard-tab" role="tab" aria-selected="false">周榜</button>
+            </div>
+            <button type="button" id="leaderboard-refresh" class="leaderboard-refresh">刷新</button>
+          </div>
+          <p id="leaderboard-status" class="leaderboard-status" aria-live="polite"></p>
+          <ol id="leaderboard-list" class="leaderboard-list"></ol>
+          <div id="leaderboard-me" class="leaderboard-me"></div>
         </div>
       </section>
 

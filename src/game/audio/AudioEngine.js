@@ -69,7 +69,19 @@ export class AudioEngine {
     if (!this.context || this.context.state === 'running' || this.context.state === 'closed') return;
     try {
       const resumed = this.context.resume();
-      if (resumed && typeof resumed.catch === 'function') resumed.catch(() => undefined);
+      if (resumed && typeof resumed.then === 'function') {
+        resumed.then(() => {
+          if (
+            this.context
+            && this.context.state === 'running'
+            && this.musicState.enabled
+            && this.musicState.shouldPlay
+            && !this.musicSource
+          ) {
+            this.flushMusic();
+          }
+        }).catch(() => undefined);
+      }
     } catch {
     }
   }
@@ -219,6 +231,7 @@ export class AudioEngine {
       return;
     }
     this.resumeContext();
+    if (this.context.state && this.context.state !== 'running') return;
     if (this.musicSource) return;
     const buffer = this.decodedBuffers.get('bgm');
     if (!buffer) return;

@@ -55,7 +55,7 @@ const MIN_SPAWN_INTERVAL_MS = 200;
 const EPSILON_MS = 1e-6;
 
 export const RANKS = Object.freeze([
-  Object.freeze({ id: 'king', label: '百老汇王者', minScore: 60000 }),
+  Object.freeze({ id: 'king', label: '剧场王者', minScore: 60000 }),
   Object.freeze({ id: 'diamond', label: '钻石大师', minScore: 42000 }),
   Object.freeze({ id: 'platinum', label: '铂金台柱', minScore: 24000 }),
   Object.freeze({ id: 'gold', label: '黄金名角', minScore: 12000 }),
